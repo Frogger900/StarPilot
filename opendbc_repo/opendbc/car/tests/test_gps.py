@@ -4,10 +4,12 @@ import pytest
 
 from opendbc.can import CANPacker, CANParser
 from opendbc.car import Bus
-from opendbc.car.gps import (CarGpsTracker, get_car_gps_config, parse_ford_can_gps, parse_volkswagen_taos_can_gps,
-                             VOLKSWAGEN_TAOS_GPS_MESSAGES)
+from opendbc.car.gps import (CarGpsTracker, get_car_gps_config, parse_ford_can_gps, parse_subaru_can_gps,
+                             parse_volkswagen_taos_can_gps, VOLKSWAGEN_TAOS_GPS_MESSAGES)
 from opendbc.car.gm.values import CAR as GM_CAR, DBC as GM_DBC
 from opendbc.car.ford.values import DBC as FORD_DBC
+from opendbc.car.subaru.subarucan import subaru_checksum
+from opendbc.car.subaru.values import CAR as SUBARU_CAR, DBC as SUBARU_DBC, SubaruFlags
 from opendbc.car.volkswagen.values import CAR as VW_CAR, DBC as VW_DBC, VolkswagenFlags
 
 
@@ -31,8 +33,24 @@ def position(packer, lat=40., lon=-110.):
   return packer.make_can_msg('TCICOnStarGPSPosition', 0, {'GPSLatitude': lat * 3_600_000, 'GPSLongitude': lon * 3_600_000})
 
 
+def subaru_position(packer, lat_deg=40, lat_min=3, lat_sec=15.2, lon_deg=77, lon_min=7, lon_sec=3.0,
+                    status=6, lat_flag=0, counter=0):
+  return packer.make_can_msg('Starlink_GPS', 0, {
+    'GPS_Counter': counter,
+    'GPS_Status': status,
+    'GPS_Lon_Deg': lon_deg,
+    'GPS_Lon_Min': lon_min,
+    'GPS_Lon_Sec': lon_sec,
+    'GPS_Lat_Flag': lat_flag,
+    'GPS_Lat_Deg': lat_deg,
+    'GPS_Lat_Min': lat_min,
+    'GPS_Lat_Sec': lat_sec,
+  })
+
+
 @pytest.mark.parametrize('brand,mapping,dbcs', [('gm', GM_DBC, {'gm_global_a_powertrain_generated', 'cadillac_ct6_powertrain'}),
                                               ('ford', FORD_DBC, {'ford_lincoln_base_pt'}),
+                                              ('subaru', SUBARU_DBC, {'subaru_global_2017_generated'}),
                                               ('volkswagen', VW_DBC, {'vw_mqb'})])
 def test_candidates_are_exact_dbc_contracts(brand, mapping, dbcs):
   for identity, dbcs_by_bus in mapping.items():
@@ -47,6 +65,11 @@ def test_candidates_are_exact_dbc_contracts(brand, mapping, dbcs):
 @pytest.mark.parametrize('flags', [VolkswagenFlags.PQ, VolkswagenFlags.MLB, VolkswagenFlags.MEB])
 def test_incompatible_vw_topology_excluded(flags):
   assert get_car_gps_config(config('volkswagen', VW_CAR.VOLKSWAGEN_TAOS_MK1, flags)) is None
+
+
+@pytest.mark.parametrize('flags', [SubaruFlags.PREGLOBAL, SubaruFlags.D_PLATFORM])
+def test_incompatible_subaru_topology_excluded(flags):
+  assert get_car_gps_config(config('subaru', SUBARU_CAR.SUBARU_LEGACY_2025, flags)) is None
 
 
 def test_optional_gps_does_not_create_car_health_dependency():
@@ -143,19 +166,22 @@ def test_ford_no_fix_or_unknown_motion_does_not_become_velocity():
   assert parse_ford_can_gps(nav1, nav2, nav3)['speedAccuracy'] == 100.
 
 
-@pytest.mark.parametrize('brand', ['gm', 'ford', 'volkswagen'])
+@pytest.mark.parametrize('brand', ['gm', 'ford', 'subaru', 'volkswagen'])
 def test_actual_carstate_optional_parser_hook(brand):
   from opendbc.car.gm.carstate import CarState as GmState
   from opendbc.car.gm.interface import CarInterface as GmInterface
   from opendbc.car.ford.carstate import CarState as FordState
   from opendbc.car.ford.interface import CarInterface as FordInterface
   from opendbc.car.ford.values import CAR as FORD_CAR
+  from opendbc.car.subaru.carstate import CarState as SubaruState
+  from opendbc.car.subaru.interface import CarInterface as SubaruInterface
   from opendbc.car.volkswagen.carstate import CarState as VwState
   from opendbc.car.volkswagen.interface import CarInterface as VwInterface
 
   interface, state_class, identity = {
     'gm': (GmInterface, GmState, GM_CAR.CHEVROLET_BOLT_CC_2018_2021),
     'ford': (FordInterface, FordState, FORD_CAR.FORD_MUSTANG_MACH_E_MK1),
+    'subaru': (SubaruInterface, SubaruState, SUBARU_CAR.SUBARU_LEGACY_2025),
     'volkswagen': (VwInterface, VwState, VW_CAR.VOLKSWAGEN_TAOS_MK1),
   }[brand]
   cp = interface.get_non_essential_params(identity)
@@ -173,6 +199,8 @@ def test_actual_carstate_optional_parser_hook(brand):
   packer = CANPacker(pt.dbc.name)
   if brand == 'gm':
     frames = [position(packer)]
+  elif brand == 'subaru':
+    frames = [subaru_position(packer)]
   elif brand == 'volkswagen':
     frames = VW_FRAMES
   else:
@@ -264,3 +292,100 @@ def test_vw_repeated_or_older_utc_cannot_renew_position():
   observe(10_000_000_000, original_utc + 2)
   assert owner.get()['hasFix']
   assert owner.get()['timestamp_nanos'] == 10_000_000_000
+
+
+def test_subaru_starlink_gps_decode_na_gating_and_status6():
+  owner = CarGpsTracker(config('subaru', SUBARU_CAR.SUBARU_LEGACY_2025))
+  parser = CANParser('subaru_global_2017_generated', [('Starlink_GPS', float('nan'))], 0)
+  packer = CANPacker('subaru_global_2017_generated')
+
+  # Valid status=6, lat_flag=0 in North America -> hasFix=True and exact DMS decode.
+  msg = subaru_position(packer, status=6, counter=3)
+  assert msg[1][0] == subaru_checksum(0x6BC, None, bytearray(msg[1]))
+  parser.update([(1_000_000_000, [msg])])
+  owner.update(parser)
+  sample = owner.get()
+  assert sample is not None and sample['hasFix']
+  assert sample['latitude'] == pytest.approx(40.0 + 3.0 / 60.0 + 15.2 / 3600.0)
+  assert sample['longitude'] == pytest.approx(-(77.0 + 7.0 / 60.0 + 3.0 / 3600.0))
+
+  # Status != 6 (including status=5 startup estimate), lat_flag != 0, or outside NA -> hasFix=False.
+  for bad_kwargs in (
+    {'status': 5},
+    {'status': 0},
+    {'status': 7},
+    {'lat_flag': 1},
+    {'lat_deg': 10, 'lon_deg': 77},
+    {'lat_deg': 40, 'lon_deg': 10},
+  ):
+    vals = {
+      'GPS_Status': 6, 'GPS_Lat_Flag': 0,
+      'GPS_Lat_Deg': 40.0, 'GPS_Lat_Min': 3.0, 'GPS_Lat_Sec': 15.2,
+      'GPS_Lon_Deg': 77.0, 'GPS_Lon_Min': 7.0, 'GPS_Lon_Sec': 3.0,
+    }
+    remap = {'status': 'GPS_Status', 'lat_flag': 'GPS_Lat_Flag', 'lat_deg': 'GPS_Lat_Deg', 'lon_deg': 'GPS_Lon_Deg'}
+    for k, v in bad_kwargs.items():
+      vals[remap[k]] = v
+    decoded = parse_subaru_can_gps(vals)
+    assert decoded is not None and not decoded['hasFix'], bad_kwargs
+    assert decoded['latitude'] == 0.0 and decoded['longitude'] == 0.0
+
+  # Frozen/jumping GPS_Counter must never invalidate parser.can_valid; bad checksum is silently dropped.
+  for tick in range(10):
+    parser.update([(2_000_000_000 + tick * 1_000_000_000, [subaru_position(packer, counter=0)])])
+    owner.update(parser)
+    assert parser.can_valid
+    assert owner.get()['hasFix']
+
+  bad_addr, bad_dat, bad_bus = subaru_position(packer, status=6, lat_deg=50, counter=1)
+  tampered = bytes([bad_dat[0] ^ 0xFF]) + bad_dat[1:]
+  parser.update([(12_000_000_000, [(bad_addr, tampered, bad_bus)])])
+  owner.update(parser)
+  assert parser.can_valid
+  assert owner.get()['latitude'] == pytest.approx(40.0 + 3.0 / 60.0 + 15.2 / 3600.0)
+
+
+def test_actual_subaru_reverse_then_forward_gps_motion():
+  from opendbc.car import structs
+  from opendbc.car.subaru.carstate import CarState
+  from opendbc.car.subaru.interface import CarInterface
+
+  cp = CarInterface.get_non_essential_params(SUBARU_CAR.SUBARU_LEGACY_2025)
+  state = CarState(cp)
+  parsers = state.get_can_parsers(cp)
+  state.update(parsers)
+  pt, alt, cam = parsers[Bus.pt], parsers[Bus.alt], parsers[Bus.cam]
+  packer = CANPacker(pt.dbc.name)
+
+  for tick in range(40):
+    ts = 1_000_000_000 + tick * 100_000_000
+    gear = 3 if tick < 10 else 121
+    # Advance ~2.2 m northward each step (0.00002 deg ~= 0.072 arcsec = 0.0 sec change step * 10 frames).
+    lat_sec = (15.0 + tick * 0.2) % 60.0
+    lat_min = 3 + int((15.0 + tick * 0.2) // 60.0)
+    pt_frames = [
+      subaru_position(packer, lat_deg=40, lat_min=lat_min, lat_sec=lat_sec, status=6, counter=tick % 16),
+      packer.make_can_msg('Transmission', pt.bus, {'Gear': gear, 'COUNTER': tick % 16}),
+    ]
+    alt_frames = [
+      packer.make_can_msg('Wheel_Speeds', alt.bus, {'FL': 36.0, 'FR': 36.0, 'RL': 36.0, 'RR': 36.0, 'COUNTER': tick % 16}),
+    ]
+    cam_frames = [
+      packer.make_can_msg('ES_DashStatus', cam.bus, {'Cruise_On': 1, 'COUNTER': tick % 16}),
+    ]
+    pt.update([(ts, pt_frames)])
+    alt.update([(ts, alt_frames)])
+    cam.update([(ts, cam_frames)])
+    observed = state.update(parsers)
+    sample = state.get_car_gps()
+    assert sample is not None and sample['hasFix']
+    if tick < 10:
+      assert observed.gearShifter == structs.CarState.GearShifter.reverse
+      assert sample['speedAccuracy'] == 100.
+      assert sample['bearingAccuracyDeg'] == 180.
+      assert sample['vNED'] == [0., 0., 0.]
+  assert observed.gearShifter == structs.CarState.GearShifter.drive
+  assert observed.vEgo > 1.
+  assert sample['speed'] == pytest.approx(observed.vEgo)
+  assert sample['bearingAccuracyDeg'] == 10.
+  assert sample['vNED'][0] > 1.

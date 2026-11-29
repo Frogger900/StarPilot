@@ -289,6 +289,18 @@ BO_ 289 ES_STATIC_2: 8 XXX
  SG_ SET_3 : 15|2@1+ (1,0) [0|3] "" XXX
  SG_ Cruise_Fault : 18|1@0+ (1,0) [0|1] "" XXX
 
+BO_ 1724 Starlink_GPS: 8 XXX
+ SG_ CHECKSUM : 0|8@1+ (1,0) [0|255] "" XXX
+ SG_ GPS_Counter : 8|4@1+ (1,0) [0|15] "" XXX
+ SG_ GPS_Status : 12|4@1+ (1,0) [0|15] "" XXX
+ SG_ GPS_Lon_Deg : 16|8@1+ (1,0) [0|180] "" XXX
+ SG_ GPS_Lon_Min : 24|6@1+ (1,0) [0|59] "" XXX
+ SG_ GPS_Lon_Sec : 30|10@1+ (0.1,0) [0|59.9] "" XXX
+ SG_ GPS_Lat_Flag : 40|1@1+ (1,0) [0|1] "" XXX
+ SG_ GPS_Lat_Deg : 41|7@1+ (1,0) [0|90] "" XXX
+ SG_ GPS_Lat_Min : 48|6@1+ (1,0) [0|59] "" XXX
+ SG_ GPS_Lat_Sec : 54|10@1+ (0.1,0) [0|59.9] "" XXX
+
 CM_ SG_ 64 Throttle_Combo "Throttle Cruise + Pedal";
 CM_ SG_ 313 Brake_Lights "Driver or Cruise Brake on";
 CM_ SG_ 544 Cruise_Brake_Lights "1 = switch on brake lights";

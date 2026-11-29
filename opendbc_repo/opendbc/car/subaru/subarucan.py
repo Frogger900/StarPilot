@@ -187,7 +187,7 @@ def create_es_lkas_state(packer, frame, es_lkas_state_msg, enabled, visual_alert
   return packer.make_can_msg("ES_LKAS_State", CanBus.main, values)
 
 
-def create_es_dashstatus(packer, frame, dashstatus_msg, enabled, long_enabled, long_active, lead_visible):
+def create_es_dashstatus(packer, frame, dashstatus_msg, enabled, long_enabled, long_active, lead_visible, lkas_off_msg=False):
   values = {s: dashstatus_msg[s] for s in [
     "CHECKSUM",
     "PCB_Off",
@@ -233,6 +233,9 @@ def create_es_dashstatus(packer, frame, dashstatus_msg, enabled, long_enabled, l
   # Filter stock LKAS disabled and Keep hands on steering wheel OFF alerts
   if values["LKAS_State_Msg"] in (2, 3):
     values["LKAS_State_Msg"] = 0
+
+  if lkas_off_msg and values["LKAS_State_Msg"] == 0:
+    values["LKAS_State_Msg"] = 3
 
   return packer.make_can_msg("ES_DashStatus", CanBus.main, values)
 
@@ -330,6 +333,7 @@ def create_ascent_lkas_alert(
   legacy_2025: bool = False,
   audible_alert=AudibleAlert.none,
   chime_pulse_on: bool = True,
+  unlatched_chime: bool = False,
 ):
   address = 0x3C4
   if len(raw_dat) != 8 or raw_dat[0] != (((address & 0xff) + (address >> 8) + sum(raw_dat[1:])) & 0xff):
@@ -349,6 +353,8 @@ def create_ascent_lkas_alert(
         target_alert = b"\x1c\x07\x04" if chime_pulse_on else b"\x00\x07\x04"
       else:
         target_alert = b"\x00\x01\x04"
+    elif unlatched_chime:
+      target_alert = b"\x1b\x00\x00"
 
     # Suppress all background EyeSight centering/toggle/hands-off alerts whenever Cruise Main is armed,
     # while preserving stock FCW (0x01, 0x02, 0x0e), native LDW (0x0b, 0x0c), and opaque status bits in dat[5:].
@@ -365,7 +371,7 @@ def create_ascent_lkas_alert(
       if dat[2:5] == b"\x00\x00\x00":
         dat[2:5] = target_alert
         changed = True
-      if dat[2:5] == target_alert and dat[5] == 0x01:
+      if visual_alert == VisualAlert.steerRequired and dat[2:5] == target_alert and dat[5] == 0x01:
         dat[5] = 0x00
         changed = True
 
