@@ -260,6 +260,7 @@ class SelfdriveD:
     self.dm_uncertain_alerted = False
     self.state_machine = StateMachine()
     self.legacy_2025_green_wheel_active = False
+    self.subaru_unlatched_drive_ticks = 0
     self.rk = Ratekeeper(100, print_delay_threshold=None)
     # Observational only. Do not cache this qualification for authority decisions.
 
@@ -1343,6 +1344,47 @@ class SelfdriveD:
           chime.event_type = "legacy2025AolChime"
           self.AM.alerts.pop("legacy2025AolDisengage/userDisable" if green_wheel_active else "legacy2025AolEngage/enable", None)
           alerts.append(chime)
+      intent = getattr(self, 'aol_last_intent', None)
+      aol_settings = getattr(self, 'aol_settings', None)
+      aol_on = bool(getattr(aol_settings, 'enabled', False))
+      lka_on = bool(self.CP.carFingerprint in SUBARU_LKA_CARS and getattr(aol_settings, 'lka_enabled', False))
+      manual_lateral_off = bool(
+        aol_on and not lka_on and
+        self.sm.seen['carControl'] and self.sm.valid['carControl'] and
+        not self.sm['carControl'].hudControl.lanesVisible
+      )
+      unlatched_drive = bool(
+        not self.CP.passive and
+        CS.canValid and not CS.canTimeout and
+        CS.cruiseState.available and not CS.cruiseState.enabled and not self.enabled and
+        CS.gearShifter in (car.CarState.GearShifter.drive, car.CarState.GearShifter.manumatic) and
+        not CS.steerFaultTemporary and not CS.steerFaultPermanent and not CS.accFaulted and
+        not CS.doorOpen and not CS.seatbeltUnlatched and
+        not manual_lateral_off and
+        intent is not None and intent.settingsQualified and
+        not intent.allowedLatch and not intent.lateralArmed
+      )
+      if unlatched_drive:
+        ticks = min(40, getattr(self, 'subaru_unlatched_drive_ticks', 0) + 1)
+        self.subaru_unlatched_drive_ticks = ticks
+        if ticks >= 40:
+          unlatched_alert = Alert(
+            "Steering Off",
+            "Cycle Cruise Main or Engage ACC",
+            log.SelfdriveState.AlertStatus.userPrompt,
+            log.SelfdriveState.AlertSize.mid,
+            AlertPriority.LOW,
+            car.CarControl.HUDControl.VisualAlert.none,
+            log.SelfdriveState.AudibleAlert.none,
+            0.2,
+          )
+          unlatched_alert.alert_type = "subaruAolUnlatched/warning"
+          unlatched_alert.event_type = "subaruAolUnlatched"
+          alerts.append(unlatched_alert)
+      else:
+        self.subaru_unlatched_drive_ticks = 0
+        clear_event_types.add("subaruAolUnlatched")
+        self.AM.alerts.pop("subaruAolUnlatched/warning", None)
     if self.CP.carFingerprint in SUBARU_LKA_CARS:
       if self.CP.passive:
         clear_event_types.add("lkaHandsOnWheel")
