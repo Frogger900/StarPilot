@@ -129,3 +129,54 @@ def test_skips_state_change_and_50ms_burst_waits_for_steady_heartbeat():
   assert policy.update(111.42, frames, True, True, False) == [avh_request(frames[AVH_REQUEST][1], 3)]
   assert policy.update(111.48, frames, True, True, False) == [avh_request(frames[AVH_REQUEST][1], 4)]
   assert policy.done
+
+
+def test_fast_sensor_stall_and_counter_wrap_before_tx_recovers():
+  policy = AvhStartup()
+  frames = {}
+  for tick in range(21):
+    now = 100.0 + tick / 10
+    for address in INPUTS:
+      if address != AVH_REQUEST or tick % 10 == 0:
+        counter = tick // 10 if address == AVH_REQUEST else tick
+        frames[address] = (now, sample(address, counter))
+    assert policy.update(now, frames, True, True, False) == []
+  assert not policy.done and policy.stable_since == 101.0
+
+  # 800ms stall: 0x40 wraps to the exact same 4-bit counter (20 & 15 == 4) with a new valid RPM (900).
+  stall_0x40 = bytearray(sample(0x40, 20))
+  stall_0x40[2:4] = (900).to_bytes(2, 'little')
+  stall_0x40[0] = checksum(0x40, stall_0x40)
+  for address in INPUTS:
+    if address == 0x40:
+      frames[address] = (102.8, bytes(stall_0x40))
+    elif address != AVH_REQUEST:
+      frames[address] = (102.8, sample(address, 28))
+  assert policy.update(102.8, frames, True, True, False) == []
+  assert not policy.done and policy.stable_since is None
+
+  req_counter = 2
+  for step in range(1, 73):
+    now = round(102.8 + step * 0.1, 1)
+    fast_counter = 28 + step
+    for address in INPUTS:
+      if address != AVH_REQUEST:
+        frames[address] = (now, sample(address, fast_counter))
+    if round((now - 102.0) * 10) % 10 == 0 and now >= 103.0:
+      req_counter += 1
+      frames[AVH_REQUEST] = (now, sample(AVH_REQUEST, req_counter))
+    sent = policy.update(now, frames, True, True, False)
+    if step < 72:
+      assert sent == []
+  assert sent == [avh_request(frames[AVH_REQUEST][1], 1)]
+  assert policy.update(110.06, frames, True, True, False) == [avh_request(frames[AVH_REQUEST][1], 2)]
+  assert policy.update(110.12, frames, True, True, False) == [avh_request(frames[AVH_REQUEST][1], 3)]
+  assert policy.update(110.18, frames, True, True, False) == [avh_request(frames[AVH_REQUEST][1], 4)]
+  assert policy.done
+
+
+def test_stale_gap_mid_followup_aborts_permanently():
+  policy, frames = prepare()
+  frames[0x40] = (110.35, sample(0x40, 105))
+  assert policy.update(110.35, frames, True, True, False) == []
+  assert policy.done
