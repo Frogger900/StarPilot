@@ -387,3 +387,140 @@ def test_sync_legacy_card_lateral_sets_aol_unlatched_without_corrupting_lka_mode
     assert not cs_obj.aol_unlatched
     # Case 3: when latched with AOL enabled and lanesVisible=False, both Legacy and siblings reconcile lateral_off.
     assert cs_obj.lateral_off
+
+
+def test_subaru_unlatched_comma_screen_alert_across_frogger_siblings():
+  import time
+  from unittest.mock import Mock
+  from openpilot.cereal import log, messaging
+  from openpilot.common.params import Params
+  from openpilot.selfdrive.selfdrived.alertmanager import AlertManager
+  from openpilot.selfdrive.selfdrived.events import Events, Priority as AlertPriority
+  from openpilot.selfdrive.selfdrived.selfdrived import SelfdriveD
+  from openpilot.starpilot.controllers.mode_actions import SwitchbackCooldown
+
+  now = time.monotonic_ns()
+  names = ('deviceState', 'carControl', 'longitudinalPlan', 'starpilotLongitudinalPlan', 'modelV2', 'slcState')
+  data = {name: getattr(messaging.new_message(name), name) for name in names}
+  Gear = structs.CarState.GearShifter
+
+  class _Sm:
+    def __init__(self):
+      self.frame = 1
+      self.seen = dict.fromkeys(names, True)
+      self.valid = dict.fromkeys(names, True)
+      self.alive = dict.fromkeys(names, True)
+      self.logMonoTime = dict.fromkeys(names, now)
+      self.recv_time = dict.fromkeys(names, now / 1e9)
+
+    def __getitem__(self, key):
+      return data[key]
+
+  def _make_drive(fingerprint: str):
+    drive = SelfdriveD.__new__(SelfdriveD)
+    drive.CP = structs.CarParams(carFingerprint=fingerprint, passive=False)
+    drive.enabled = False
+    drive.personality = log.LongitudinalPersonality.standard
+    drive.is_metric = False
+    drive.events = Events()
+    drive.AM = AlertManager()
+    drive.params = Mock(spec=Params, get=lambda _k: None)
+    drive.switchback_capable = False
+    drive.switchback_setting_ns = now
+    drive.switchback_cooldown_ns = 0
+    drive.switchback_cooldown = SwitchbackCooldown()
+    drive.aol_axis_decision = AxisDecision()
+    drive.aol_fault_reason = 'none'
+    drive.radar_recovery_enabled = False
+    drive.legacy_2025_green_wheel_active = False
+    drive.subaru_unlatched_drive_ticks = 0
+    drive.aol_settings = AolSettings(True, 0., 0, 0, (0, 0, 0), (0, 0, 0), lka_enabled=False)
+    drive.aol_last_intent = SimpleNamespace(settingsQualified=True, allowedLatch=False, lateralArmed=False)
+    vars(drive)['state_machine'] = SimpleNamespace(current_alert_types=[], soft_disable_timer=0)
+    vars(drive)['sm'] = _Sm()
+    data['carControl'].hudControl.lanesVisible = True
+    data['carControl'].hudControl.visualAlert = structs.CarControl.HUDControl.VisualAlert.none
+    data['carControl'].hudControl.audibleAlert = structs.CarControl.HUDControl.AudibleAlert.none
+    return drive
+
+  def _step(drive, cs, count=1):
+    for _ in range(count):
+      drive.sm.frame += 1
+      drive.update_alerts(cs)
+
+  for fingerprint in ("SUBARU_LEGACY_2025", "SUBARU_IMPREZA_2025", "SUBARU_CROSSTREK_2025"):
+    # Debounced in Drive: silent for ticks 1..39, active on tick 40 with exact text and zero sound/visuals.
+    drive = _make_drive(fingerprint)
+    cs = state()
+    cs.gearShifter = Gear.drive
+    cs.cruiseState.available = True
+    _step(drive, cs, 39)
+    assert drive.AM.current_alert.alert_type != "subaruAolUnlatched/warning"
+    _step(drive, cs, 1)
+    alert = drive.AM.current_alert
+    assert alert.alert_type == "subaruAolUnlatched/warning"
+    assert alert.alert_text_1 == "Steering Off"
+    assert alert.alert_text_2 == "Cycle Cruise Main or Engage ACC"
+    assert alert.audible_alert == log.SelfdriveState.AudibleAlert.none
+    assert alert.visual_alert == structs.CarControl.HUDControl.VisualAlert.none
+    assert alert.priority == AlertPriority.LOW
+
+    # Clears immediately when Cruise Main turns off, ACC engages, allowedLatch=True, or shifting to Park.
+    cs.cruiseState.available = False
+    _step(drive, cs, 1)
+    assert drive.AM.current_alert.alert_type != "subaruAolUnlatched/warning"
+
+    cs.cruiseState.available = True
+    _step(drive, cs, 40)
+    assert drive.AM.current_alert.alert_type == "subaruAolUnlatched/warning"
+    cs.cruiseState.enabled = True
+    _step(drive, cs, 1)
+    assert drive.AM.current_alert.alert_type != "subaruAolUnlatched/warning"
+
+    cs.cruiseState.enabled = False
+    _step(drive, cs, 40)
+    assert drive.AM.current_alert.alert_type == "subaruAolUnlatched/warning"
+    drive.aol_last_intent.allowedLatch = True
+    _step(drive, cs, 1)
+    assert drive.AM.current_alert.alert_type != "subaruAolUnlatched/warning"
+
+    drive.aol_last_intent.allowedLatch = False
+    _step(drive, cs, 40)
+    assert drive.AM.current_alert.alert_type == "subaruAolUnlatched/warning"
+    cs.gearShifter = Gear.park
+    _step(drive, cs, 1)
+    assert drive.AM.current_alert.alert_type != "subaruAolUnlatched/warning"
+
+    # Manumatic also shows alert after 40 ticks.
+    drive = _make_drive(fingerprint)
+    cs_m = state()
+    cs_m.gearShifter = Gear.manumatic
+    cs_m.cruiseState.available = True
+    _step(drive, cs_m, 40)
+    assert drive.AM.current_alert.alert_type == "subaruAolUnlatched/warning"
+
+    # Suppressed in Park, Reverse, passive=True, settingsQualified=False, and manual AOL lateral_off.
+    for setup_fn in (
+      lambda d, s: setattr(s, 'gearShifter', Gear.park),
+      lambda d, s: setattr(s, 'gearShifter', Gear.reverse),
+      lambda d, s: setattr(d.CP, 'passive', True),
+      lambda d, s: setattr(d.aol_last_intent, 'settingsQualified', False),
+      lambda d, s: setattr(data['carControl'].hudControl, 'lanesVisible', False),
+    ):
+      d_sup = _make_drive(fingerprint)
+      cs_sup = state()
+      cs_sup.gearShifter = Gear.drive
+      cs_sup.cruiseState.available = True
+      setup_fn(d_sup, cs_sup)
+      _step(d_sup, cs_sup, 45)
+      assert d_sup.AM.current_alert.alert_type != "subaruAolUnlatched/warning"
+
+  # In LKA-only mode on SUBARU_LEGACY_2025 (lanesVisible=False), alert still fires after 40 ticks.
+  d_lka = _make_drive("SUBARU_LEGACY_2025")
+  d_lka.aol_settings = AolSettings(False, 0., 0, 0, (0, 0, 0), (0, 0, 0), lka_enabled=True)
+  data['carControl'].hudControl.lanesVisible = False
+  cs_lka = state()
+  cs_lka.gearShifter = Gear.drive
+  cs_lka.cruiseState.available = True
+  _step(d_lka, cs_lka, 40)
+  assert d_lka.AM.current_alert.alert_type == "subaruAolUnlatched/warning"
