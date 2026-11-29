@@ -89,3 +89,52 @@ def test_original_source_clock_and_conflicting_duplicate():
     data[0] = checksum(target, data)
     source.observe([(10_110_000_000, [(target, bytes(data), 1)])], boot_ns=10_110_000_000, mono_ns=1_110_000_000)
     assert source.blocked and not source.fresh(1.11)
+
+
+def test_stale_startup_backlog_recovers_without_blocking():
+  from opendbc.car.subaru.avh import AvhSources, INPUTS
+  from opendbc.car.subaru.tests.test_avh import sample
+  source = AvhSources()
+  batch = [
+    (10_000_000_000, [(a, sample(a, 1), 1) for a in INPUTS]),
+    (10_010_000_000, [(a, sample(a, 2), 1) for a in INPUTS]),
+    (10_390_000_000, [(a, sample(a, 5), 1) for a in INPUTS]),
+    (10_400_000_000, [(a, sample(a, 6), 1) for a in INPUTS]),
+  ]
+  source.observe(batch, boot_ns=10_400_000_000, mono_ns=1_400_000_000)
+  assert not source.blocked
+  assert source.fresh(1.40)
+
+
+def test_stale_backlog_disqualifying_bad_checksum_and_backwards_still_block():
+  from opendbc.car.subaru.avh import AVH_REQUEST, AVH_STATUS, AvhSources, checksum
+  from opendbc.car.subaru.tests.test_avh import sample
+  for address, offset, value in (
+    (AVH_REQUEST, 2, 2),
+    (AVH_STATUS, 5, 0x20),
+    (0x48, 3, 0),
+    (0x40, 4, 1),
+    (0x13A, 2, 1),
+  ):
+    source = AvhSources()
+    data = bytearray(sample(address, 1))
+    data[offset] = value
+    data[0] = checksum(address, data)
+    age = 1_600_000_000 if address == AVH_REQUEST else 400_000_000
+    source.observe([(10_000_000_000, [(address, bytes(data), 1)])],
+                   boot_ns=10_000_000_000 + age, mono_ns=1_000_000_000 + age)
+    assert source.blocked
+
+  bad_checksum = AvhSources()
+  data = bytearray(sample(0x40, 1))
+  data[0] ^= 1
+  bad_checksum.observe([(10_000_000_000, [(0x40, bytes(data), 1)])],
+                       boot_ns=10_400_000_000, mono_ns=1_400_000_000)
+  assert bad_checksum.blocked
+
+  backwards = AvhSources()
+  backwards.observe([(10_050_000_000, [(0x40, sample(0x40, 2), 1)])],
+                    boot_ns=10_500_000_000, mono_ns=1_500_000_000)
+  backwards.observe([(10_040_000_000, [(0x40, sample(0x40, 1), 1)])],
+                    boot_ns=10_500_000_000, mono_ns=1_500_000_000)
+  assert backwards.blocked

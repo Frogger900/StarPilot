@@ -35,7 +35,8 @@ class CarInterface(CarInterfaceBase):
       if time.monotonic_ns() - mono_ns <= 1_000_000:
         avh.observe(can_packets, boot_ns=boot_ns, mono_ns=mono_ns)
       else:
-        avh.blocked = True
+        avh.frames.clear()
+        avh.sequential.clear()
     result = super().update(can_packets)
     from opendbc.car.subaru.sng import selected
     if selected(self.CP):

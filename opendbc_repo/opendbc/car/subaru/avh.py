@@ -9,6 +9,12 @@ def checksum(address, data):
   return ((address & 0xFF) + (address >> 8) + sum(data[1:])) & 0xFF
 
 
+def _disqualifies(address, data):
+  return ((address == AVH_REQUEST and data[2] & 3) or (address == AVH_STATUS and data[5] & 0x20) or
+          (address == 0x48 and data[3] != 4) or (address == 0x40 and data[4]) or
+          (address == 0x13A and any((int.from_bytes(data, 'little') >> bit) & 0x1FFF for bit in (12, 25, 38, 51))))
+
+
 def avh_request(template, step):
   if len(template) != 8 or checksum(AVH_REQUEST, template) != template[0] or template[2] & 3 or step not in (1, 2, 3, 4):
     raise ValueError("Invalid AVH template or counter step")
@@ -73,20 +79,26 @@ class AvhStartup:
       if len(data) != 8 or checksum(address, data) != data[0] or timestamp > now or (previous and timestamp < previous[0]):
         self.done = True
         return []
-      if (address == AVH_REQUEST and data[2] & 3) or (address == AVH_STATUS and data[5] & 0x20) or \
-         (address == 0x48 and data[3] != 4) or (address == 0x40 and data[4]) or \
-         (address == 0x13A and any((int.from_bytes(data, 'little') >> bit) & 0x1FFF for bit in (12, 25, 38, 51))):
+      if _disqualifies(address, data):
         self.done = True
         return []
-      if previous and (data[1] & 15) == (previous[1][1] & 15):
+      stale_gap = previous is not None and timestamp - previous[0] > (1.5 if address == AVH_REQUEST else 0.3)
+      if stale_gap:
+        self.stable_since = None
+        if self.followup is not None:
+          self.done = True
+          return []
+      wrapped_fast = (previous is not None and address not in (AVH_REQUEST, AVH_STATUS) and
+                      timestamp - previous[0] >= 0.15)
+      if previous and (data[1] & 15) == (previous[1][1] & 15) and not wrapped_fast:
         if data != previous[1]:
           self.done = True
           return []
         continue  # duplicate counters cannot refresh freshness
       # Controller snapshots can skip 50/100 Hz samples between updates. Panda
       # checks their full counter stream; require consecutive head-unit frames here.
-      sequential = bool(previous and (address not in (AVH_REQUEST, AVH_STATUS) or
-                                     (data[1] & 15) == ((previous[1][1] + 1) & 15)))
+      sequential = bool(previous and not stale_gap and (address not in (AVH_REQUEST, AVH_STATUS) or
+                                                        (data[1] & 15) == ((previous[1][1] + 1) & 15)))
       if address == AVH_REQUEST and previous is not None and timestamp > previous[0]:
         self.avh_req_gap = timestamp - previous[0]
         self.avh_req_same_payload = data[2:] == previous[1][2:]
@@ -164,10 +176,21 @@ class AvhSources:
           continue
         data = bytes(data)
         lease = 1_500_000_000 if address == AVH_REQUEST else 300_000_000
-        if (len(data) != 8 or stamp <= 0 or not 0 <= boot_ns - stamp <= lease or checksum(address, data) != data[0]):
+        if (len(data) != 8 or stamp <= 0 or boot_ns < stamp or checksum(address, data) != data[0]):
           self.blocked = True
           continue
         source = mono_ns - (boot_ns - stamp)
+        prev_ns = self.source_ns.get(address)
+        if prev_ns is not None and source < prev_ns:
+          self.blocked = True
+          continue
+        if boot_ns - stamp > lease:
+          if _disqualifies(address, data):
+            self.blocked = True
+          self.frames.pop(address, None)
+          self.sequential[address] = False
+          self.source_ns[address] = source
+          continue
         previous = self.frames.get(address)
         counter = data[1] & 15
         if previous is not None:
@@ -175,8 +198,7 @@ class AvhSources:
             if data != previous[1]:
               self.blocked = True
             continue
-          prev_ns = self.source_ns[address]
-          if source < prev_ns or (source == prev_ns and counter != ((previous[1][1] + 1) & 15)):
+          if source == prev_ns and counter != ((previous[1][1] + 1) & 15):
             self.blocked = True
             continue
         self.sequential[address] = previous is not None and counter == ((previous[1][1] + 1) & 15)
