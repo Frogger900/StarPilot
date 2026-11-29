@@ -254,7 +254,22 @@ def retain_stopped_intent(feedback, sm, cp, state, axis, now_ns, *, latched, pro
 
 
 def sync_legacy_card_lateral(card, cs, cc) -> None:
+  unlatched = False
+  if card.CP.carFingerprint in FROGGER_ANGLE_SIBLINGS | {CAR.SUBARU_LEGACY_2025}:
+    intent = getattr(card, "aol_card_intent", None)
+    unlatched = bool(
+      intent is not None and
+      intent._lateral_enabled() and
+      cs.cruiseState.available and
+      not cs.cruiseState.enabled and
+      not cc.enabled and
+      not intent.allowed_latch and
+      not getattr(intent, "_deferred_park_main", False) and
+      not getattr(intent, "_pending_main_ns", 0)
+    )
+    card.CI.CS.aol_unlatched = unlatched
   if (card.CP.carFingerprint in FROGGER_ANGLE_SIBLINGS | SUBARU_LKA_CARS and cs.cruiseState.available and
+      not unlatched and
       getattr(card.CI.CS, "_lkas_mode_settle_frames", 0) == 0):
     if card.CP.carFingerprint in SUBARU_LKA_CARS and bool(getattr(card.CI.CS, "aol_enabled", True)):
       centering_active = bool(cc.hudControl.lanesVisible)

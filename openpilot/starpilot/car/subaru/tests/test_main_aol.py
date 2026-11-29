@@ -343,3 +343,47 @@ def test_legacy_2025_manumatic_driver_monitoring_isolation(tmp_path):
     drive_dm = DriverMonitoring(always_on=True, allow_manumatic=True)
     drive_dm.run_step(sm)
     assert legacy_dm.awareness == drive_dm.awareness < 1.0
+
+
+def test_sync_legacy_card_lateral_sets_aol_unlatched_without_corrupting_lka_mode():
+  from opendbc.car.subaru.carstate import CarState
+  from opendbc.car.subaru.interface import CarInterface
+  from opendbc.car.subaru.values import CAR, FROGGER_ANGLE_SIBLINGS
+  from openpilot.starpilot.car.subaru.aol import create_intent, sync_legacy_card_lateral
+
+  for car in (CAR.SUBARU_LEGACY_2025, *FROGGER_ANGLE_SIBLINGS):
+    cp = CarInterface.get_non_essential_params(car)
+    cp.alternativeExperience = 32
+    cs_obj = CarState(cp)
+    cs_obj.aol_enabled = True
+    cs_obj.lka_enabled = False
+    cs_obj.lka_armed = False
+    cs_obj.lateral_off = False
+    intent = create_intent(cp, AolSettings(True, 0., 0, 0, (0, 0, 0), (0, 0, 0)))
+    card = SimpleNamespace(CP=cp, CI=SimpleNamespace(CS=cs_obj), aol_card_intent=intent)
+
+    cs = state()
+    cs.cruiseState.available = True
+    cc = structs.CarControl(enabled=False)
+    cc.hudControl.lanesVisible = False
+
+    # Case 1: unlatched after Park (no pending/deferred main) -> aol_unlatched=True and LKA state preserved.
+    sync_legacy_card_lateral(card, cs, cc.as_reader())
+    assert cs_obj.aol_unlatched
+    assert not cs_obj.lateral_off
+    assert not cs_obj.lka_armed
+
+    # Case 2: _deferred_park_main or _pending_main_ns or allowed_latch clears aol_unlatched.
+    intent._deferred_park_main = True
+    sync_legacy_card_lateral(card, cs, cc.as_reader())
+    assert not cs_obj.aol_unlatched
+    intent._deferred_park_main = False
+    intent._pending_main_ns = 123
+    sync_legacy_card_lateral(card, cs, cc.as_reader())
+    assert not cs_obj.aol_unlatched
+    intent._pending_main_ns = 0
+    intent.allowed_latch = True
+    sync_legacy_card_lateral(card, cs, cc.as_reader())
+    assert not cs_obj.aol_unlatched
+    # Case 3: when latched with AOL enabled and lanesVisible=False, both Legacy and siblings reconcile lateral_off.
+    assert cs_obj.lateral_off

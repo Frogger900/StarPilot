@@ -98,3 +98,38 @@ class TestAscentLkasAlert(unittest.TestCase):
         armed=True, legacy_2025=True, audible_alert=audible, chime_pulse_on=pulse,
       )
       self.assertEqual(hands_on[1][2:], bytes.fromhex(expected_hex))
+
+    # Post-Park unlatched chime sends Test #17 (0x1b strong chime) with zero visuals while preserving native FCW/LDW & lead LED.
+    unlatched = subarucan.create_ascent_lkas_alert(
+      packet("000000010000"), False, 0, armed=True, acc_lead_visible=False, legacy_2025=True, unlatched_chime=True,
+    )
+    self.assertEqual(unlatched[1][2:], bytes.fromhex("1b0000010000"))
+    self.assertEqual(
+      subarucan.create_ascent_lkas_alert(ldw, False, 0, armed=True, legacy_2025=True, unlatched_chime=True)[1],
+      ldw,
+    )
+    steer_override = subarucan.create_ascent_lkas_alert(
+      packet("000000000000"), False, structs.CarControl.HUDControl.VisualAlert.steerRequired,
+      armed=True, legacy_2025=True, audible_alert=structs.CarControl.HUDControl.AudibleAlert.none, unlatched_chime=True,
+    )
+    self.assertEqual(steer_override[1][2:], bytes.fromhex("000104000000"))
+
+    # create_es_dashstatus sets LKAS_State_Msg=3 when lkas_off_msg=True and source is 0, while preserving other OEM warnings.
+    packer = subarucan.CANPacker if hasattr(subarucan, "CANPacker") else None
+    del packer
+    from opendbc.can import CANPacker, CANParser
+    from opendbc.car import Bus
+    can_packer = CANPacker(DBC[CAR.SUBARU_LEGACY_2025][Bus.pt])
+    parser = CANParser(DBC[CAR.SUBARU_LEGACY_2025][Bus.pt], [("ES_DashStatus", 0)], 0)
+    for src_msg, off_msg, expected_msg in ((0, False, 0), (0, True, 3), (3, False, 0), (1, True, 1)):
+      dash_tx = subarucan.create_es_dashstatus(
+        can_packer, 1,
+        {"CHECKSUM": 0, "PCB_Off": 0, "LDW_Off": 0, "Signal1": 0, "Cruise_State_Msg": 0, "LKAS_State_Msg": src_msg,
+         "Signal2": 0, "Cruise_Soft_Disable": 0, "Cruise_Status_Msg": 0, "Signal3": 0, "Cruise_Distance": 0,
+         "Signal4": 0, "Conventional_Cruise": 0, "Signal5": 0, "Cruise_Disengaged_Dash": 0, "Cruise_Activated_Dash": 0,
+         "Signal6": 0, "Cruise_Set_Speed": 0, "Cruise_Fault": 0, "Cruise_On": 1, "Display_Own_Car": 0,
+         "Brake_Lights": 0, "Car_Follow": 0, "Signal7": 0, "Far_Distance": 0, "Cruise_State": 0},
+        False, False, False, False, lkas_off_msg=off_msg,
+      )
+      parser.update([(1, [dash_tx])])
+      self.assertEqual(parser.vl["ES_DashStatus"]["LKAS_State_Msg"], expected_msg)

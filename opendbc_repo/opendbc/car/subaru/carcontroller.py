@@ -52,6 +52,10 @@ class CarController(CarControllerBase):
     self.lka_chime_pulse_ticks = 0
     self.aol_non_drive_ticks = 0
     self.aol_dash_green_last = False
+    self.aol_unlatched_drive_ticks = 0
+    self.aol_unlatched_chime_fired = False
+    self.aol_unlatched_chime_frames = 0
+    self.aol_unlatched_chime_ticks = 0
     self.left_depart_latched = False
     self.right_depart_latched = False
     self.angle_driver_override = False
@@ -179,7 +183,49 @@ class CarController(CarControllerBase):
       return False
     return self.aol_dash_green_last
 
-  def _ascent_lkas_alert(self, CC, CS, chime_pulse_on: bool = True):
+  def _update_aol_unlatched_ux(self, CC, CS, *, frogger_hud: bool, lka_supported: bool) -> tuple[bool, bool]:
+    Gear = structs.CarState.GearShifter
+    if (
+      not frogger_hud or
+      not bool(getattr(CS, "aol_unlatched", False)) or
+      not CS.out.cruiseState.available or
+      CS.out.cruiseState.enabled or
+      CC.enabled or
+      CS.out.gearShifter == Gear.park
+    ):
+      self.aol_unlatched_drive_ticks = 0
+      self.aol_unlatched_chime_fired = False
+      self.aol_unlatched_chime_frames = 0
+      self.aol_unlatched_chime_ticks = 0
+      return False, False
+
+    in_drive = CS.out.gearShifter in (Gear.drive, Gear.manumatic)
+    lateral_off = self._subaru_effective_lateral_off(CS, CC)
+    can_warn = (
+      in_drive and not lateral_off and
+      not CS.out.steerFaultTemporary and not CS.out.steerFaultPermanent and not CS.out.accFaulted
+    )
+    if not can_warn:
+      self.aol_unlatched_drive_ticks = 0
+      self.aol_unlatched_chime_frames = 0
+      self.aol_unlatched_chime_ticks = 0
+      return False, False
+
+    self.aol_unlatched_drive_ticks = min(40, self.aol_unlatched_drive_ticks + 1)
+    if self.aol_unlatched_drive_ticks < 40:
+      return False, False
+
+    if not self.aol_unlatched_chime_fired:
+      self.aol_unlatched_chime_fired = True
+      self.aol_unlatched_chime_frames = 3
+      self.aol_unlatched_chime_ticks = 50
+
+    chime_active = self.aol_unlatched_chime_frames > 0 and self.aol_unlatched_chime_ticks > 0
+    if self.aol_unlatched_chime_ticks > 0:
+      self.aol_unlatched_chime_ticks -= 1
+    return True, chime_active
+
+  def _ascent_lkas_alert(self, CC, CS, chime_pulse_on: bool = True, unlatched_chime: bool = False):
     if (self.CP.carFingerprint not in FROGGER_ANGLE_SIBLINGS | {CAR.SUBARU_ASCENT_2023, CAR.SUBARU_LEGACY_2025} or
         not self.CP.flags & SubaruFlags.ASCENT_LKAS_ALERT):
       return None
@@ -208,6 +254,7 @@ class CarController(CarControllerBase):
         dat, lateral_active, CC.hudControl.visualAlert,
         armed=armed, acc_lead_visible=acc_lead_visible, legacy_2025=True,
         audible_alert=CC.hudControl.audibleAlert, chime_pulse_on=chime_pulse_on,
+        unlatched_chime=unlatched_chime,
       )
     else:
       msg = subarucan.create_ascent_lkas_alert(dat, lateral_active, CC.hudControl.visualAlert)
@@ -419,6 +466,9 @@ class CarController(CarControllerBase):
     # *** alerts and pcm cancel ***
     chime_pulse_on = self._update_lka_chime_pulse(hud_control)
     frogger_hud = self.CP.carFingerprint in FROGGER_ANGLE_SIBLINGS | {CAR.SUBARU_LEGACY_2025}
+    aol_unlatched_warn, unlatched_chime = self._update_aol_unlatched_ux(
+      CC, CS, frogger_hud=frogger_hud, lka_supported=lka_supported,
+    )
     enabled_for_dash_2025 = (
       self._subaru_aol_dash_green(
         hud_control,
@@ -429,8 +479,12 @@ class CarController(CarControllerBase):
       )
       if frogger_hud else self.angle_was_active
     )
-    lkas_alert_msg = self._ascent_lkas_alert(CC, CS, chime_pulse_on=chime_pulse_on)
+    if aol_unlatched_warn:
+      enabled_for_dash_2025 = False
+    lkas_alert_msg = self._ascent_lkas_alert(CC, CS, chime_pulse_on=chime_pulse_on, unlatched_chime=unlatched_chime)
     if lkas_alert_msg is not None:
+      if unlatched_chime:
+        self.aol_unlatched_chime_frames = max(0, self.aol_unlatched_chime_frames - 1)
       can_sends.append(lkas_alert_msg)
     if self.CP.flags & SubaruFlags.PREGLOBAL:
       if self.CP.carFingerprint != CAR.SUBARU_OUTBACK_PREGLOBAL and self.frame % 5 == 0:
@@ -454,7 +508,8 @@ class CarController(CarControllerBase):
     else:
       if self.frame % 10 == 0:
         can_sends.append(subarucan.create_es_dashstatus(self.packer, self.frame // 10, CS.es_dashstatus_msg, CC.enabled,
-                                                        self.CP.openpilotLongitudinalControl, CC.longActive, hud_control.leadVisible))
+                                                        self.CP.openpilotLongitudinalControl, CC.longActive, hud_control.leadVisible,
+                                                        lkas_off_msg=aol_unlatched_warn))
 
         if frogger_hud:
           in_drive = CS.out.gearShifter in (structs.CarState.GearShifter.drive, structs.CarState.GearShifter.manumatic)
@@ -509,6 +564,15 @@ class CarController(CarControllerBase):
               right_line = 1 if hud_control.rightLaneVisible else 0
               left_depart = bool(hud_control.leftLaneDepart)
               right_depart = bool(hud_control.rightLaneDepart)
+
+          if aol_unlatched_warn:
+            wheel_ready = False
+            left_line = 0
+            right_line = 0
+            left_depart = False
+            right_depart = False
+            self.left_depart_latched = False
+            self.right_depart_latched = False
 
           can_sends.append(subarucan.create_es_lkas_state(
             self.packer, self.frame // 10, CS.es_lkas_state_msg, enabled_for_dash_2025, hud_control.visualAlert,

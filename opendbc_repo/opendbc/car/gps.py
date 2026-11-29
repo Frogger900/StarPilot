@@ -9,6 +9,7 @@ from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car import Bus
 from opendbc.car.ford.values import DBC as FORD_DBC
 from opendbc.car.gm.values import DBC as GM_DBC
+from opendbc.car.subaru.values import DBC as SUBARU_DBC, SubaruFlags
 from opendbc.car.volkswagen.values import DBC as VW_DBC, VolkswagenFlags
 
 
@@ -187,22 +188,75 @@ def parse_volkswagen_taos_can_gps(position: Mapping[str, float], motion: Mapping
   }
 
 
+def parse_subaru_can_gps(gps: Mapping[str, float]) -> CarGpsSample | None:
+  """Decode Subaru Starlink DCM GPS (0x6BC) with strict status==6 and North America bounds."""
+  try:
+    status = int(gps["GPS_Status"])
+    lat_flag = int(gps["GPS_Lat_Flag"])
+    lat_deg = float(gps["GPS_Lat_Deg"])
+    lat_min = float(gps["GPS_Lat_Min"])
+    lat_sec = float(gps["GPS_Lat_Sec"])
+    lon_deg = float(gps["GPS_Lon_Deg"])
+    lon_min = float(gps["GPS_Lon_Min"])
+    lon_sec = float(gps["GPS_Lon_Sec"])
+  except (KeyError, TypeError, ValueError):
+    return None
+
+  fields_valid = (
+    all(math.isfinite(v) for v in (lat_deg, lat_min, lat_sec, lon_deg, lon_min, lon_sec)) and
+    0.0 <= lat_deg <= 90.0 and 0.0 <= lon_deg <= 180.0 and
+    0.0 <= lat_min < 60.0 and 0.0 <= lon_min < 60.0 and
+    0.0 <= lat_sec < 60.0 and 0.0 <= lon_sec < 60.0
+  )
+  latitude = lat_deg + lat_min / 60.0 + lat_sec / 3600.0 if fields_valid else 0.0
+  longitude = -(lon_deg + lon_min / 60.0 + lon_sec / 3600.0) if fields_valid else 0.0
+  has_fix = (
+    fields_valid and
+    status == 6 and
+    lat_flag == 0 and
+    15.0 <= latitude <= 75.0 and
+    -170.0 <= longitude <= -50.0
+  )
+  if not has_fix:
+    latitude = longitude = 0.0
+
+  return {
+    "latitude": latitude,
+    "longitude": longitude,
+    "altitude": 0.0,
+    "speed": 0.0,
+    "bearingDeg": 0.0,
+    "horizontalAccuracy": 6.0,
+    "unixTimestampMillis": 0,
+    "verticalAccuracy": 500.0,
+    "bearingAccuracyDeg": 180.0,
+    "speedAccuracy": 100.0,
+    "hasFix": has_fix,
+    "satelliteCount": 0,
+    "vNED": [0.0, 0.0, 0.0],
+  }
+
+
 FORD_MACH_E_GPS_MESSAGES = (
   "APIMGPS_Data_Nav_1_FD1",
   "APIMGPS_Data_Nav_2_FD1",
   "APIMGPS_Data_Nav_3_FD1",
 )
 CHEVROLET_BOLT_GPS_MESSAGES = ("TCICOnStarGPSPosition",)
+SUBARU_STARLINK_GPS_MESSAGES = ("Starlink_GPS",)
 VOLKSWAGEN_TAOS_GPS_MESSAGES = ("GNSS_01", "GNSS_02", "GNSS_04", "GNSS_05")
 
 def get_car_gps_config(CP) -> CarGpsConfig | None:
   # These are optional decode candidates, not proof that a vehicle broadcasts GPS.
-  mappings = {"gm": GM_DBC, "ford": FORD_DBC, "volkswagen": VW_DBC}
+  mappings = {"gm": GM_DBC, "ford": FORD_DBC, "subaru": SUBARU_DBC, "volkswagen": VW_DBC}
   dbc = mappings.get(CP.brand, {}).get(CP.carFingerprint, {}).get(Bus.pt)
   if CP.brand == "gm" and dbc in ("gm_global_a_powertrain_generated", "cadillac_ct6_powertrain"):
     return CarGpsConfig("gm", CHEVROLET_BOLT_GPS_MESSAGES, parse_chevrolet_bolt_can_gps)
   if CP.brand == "ford" and dbc == "ford_lincoln_base_pt":
     return CarGpsConfig("ford", FORD_MACH_E_GPS_MESSAGES, parse_ford_can_gps)
+  if CP.brand == "subaru" and dbc == "subaru_global_2017_generated" and not CP.flags & (
+      SubaruFlags.PREGLOBAL | SubaruFlags.D_PLATFORM):
+    return CarGpsConfig("subaru", SUBARU_STARLINK_GPS_MESSAGES, parse_subaru_can_gps)
   if CP.brand == "volkswagen" and dbc == "vw_mqb" and not CP.flags & (
       VolkswagenFlags.PQ | VolkswagenFlags.MLB | VolkswagenFlags.MEB):
     return CarGpsConfig("volkswagen", VOLKSWAGEN_TAOS_GPS_MESSAGES, parse_volkswagen_taos_can_gps)
@@ -255,7 +309,7 @@ class CarGpsTracker:
         return
       self.vw_fix_utc_ms = sample["unixTimestampMillis"]
     sample["timestamp_nanos"] = min(stamps)
-    if self.config.brand == "gm":
+    if self.config.brand in ("gm", "subaru"):
       sample.update(altitude=0., verticalAccuracy=500., speed=0., speedAccuracy=100.,
                     bearingDeg=0., bearingAccuracyDeg=180., vNED=[0., 0., 0.])
       if sample["hasFix"]:

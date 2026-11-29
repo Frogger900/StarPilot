@@ -2,6 +2,7 @@ import copy
 from opendbc.can import CANDefine, CANParser
 from opendbc.car import Bus, structs, create_button_events
 from opendbc.car.common.conversions import Conversions as CV
+from opendbc.car.gps import CarGpsTracker, get_car_gps_config
 from opendbc.car.interfaces import CarStateBase
 from opendbc.car.subaru.stock_aol import qualified as stock_aol_qualified
 from opendbc.car.subaru.values import CAR, DBC, CanBus, FROGGER_ANGLE_SIBLINGS, SUBARU_LKA_CARS, SubaruFlags
@@ -57,6 +58,12 @@ class CarState(CarStateBase):
     self._lka_button_seen = False
     self._lkas_event_hold_frames = 0
     self._lkas_mode_settle_frames = 0
+    self.aol_unlatched = False
+    self.car_gps_tracker = CarGpsTracker(CP)
+    self.car_gps_supported = self.car_gps_tracker.config is not None
+
+  def get_car_gps(self):
+    return self.car_gps_tracker.get()
 
   def _sync_subaru_lateral_mode(self, cruise_available: bool, lkas_pressed: bool) -> None:
     aol = bool(getattr(self, "aol_enabled", True))
@@ -345,12 +352,17 @@ class CarState(CarStateBase):
     if self.CP.flags & SubaruFlags.SEND_INFOTAINMENT:
       self.es_infotainment_msg = copy.copy(cp_cam.vl["ES_Infotainment"])
 
+    self.car_gps_tracker.update(cp, speed=ret.vEgo,
+                                backward=(ret.gearShifter == structs.CarState.GearShifter.reverse))
     return ret
 
   @staticmethod
   def get_can_parsers(CP):
     from opendbc.car.subaru.high_angle_guard import selected
     guard_checks = [("Brake_Pressure_L_R", 50), ("Brake_Pedal", 50)] if selected(CP) else []
+    gps = get_car_gps_config(CP)
+    if gps is not None:
+      guard_checks += [(name, float("nan")) for name in gps.messages]
     parsers = {
       Bus.pt: CANParser(DBC[CP.carFingerprint][Bus.pt], guard_checks, CanBus.alt if CP.flags & SubaruFlags.D_PLATFORM else CanBus.main),
       Bus.cam: CANParser(DBC[CP.carFingerprint][Bus.pt], [("ES_LKAS_Alert", 0)] if CP.flags & SubaruFlags.ASCENT_LKAS_ALERT else [], CanBus.camera),
