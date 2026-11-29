@@ -245,3 +245,32 @@ def test_actual_card_monitored_apply_and_sendcan_use_same_boottime(brand, enable
     assert event.valid
     assert len(event.sendcan) == 0
   card.vehicle_startup.check.assert_called_once_with()
+
+
+def test_subaru_live_interface_wire_fallback():
+  from opendbc.car.subaru.interface import CarInterface as SubaruCarInterface
+  from opendbc.car.subaru.values import CAR as SUBARU_CAR
+
+  cp = SubaruCarInterface.get_non_essential_params(SUBARU_CAR.SUBARU_LEGACY_2025)
+  ci = SubaruCarInterface(cp)
+  packer = CANPacker('subaru_global_2017_generated')
+  frame = packer.make_can_msg('Starlink_GPS', 0, {
+    'GPS_Counter': 1, 'GPS_Status': 6, 'GPS_Lon_Deg': 77, 'GPS_Lon_Min': 7, 'GPS_Lon_Sec': 3.0,
+    'GPS_Lat_Flag': 0, 'GPS_Lat_Deg': 40, 'GPS_Lat_Min': 3, 'GPS_Lat_Sec': 15.2,
+  })
+  ci.update([(151_000_000_000, [frame])])
+  sm = Messages()
+  now = 101_000_000_000
+  CarGpsPublisher(mono_clock=lambda: now, boot_clock=lambda: now + 50_000_000_000).update(ci.CS, sm)
+  expected_lat = 40.0 + 3.0 / 60.0 + 15.2 / 3600.0
+  expected_lon = -(77.0 + 7.0 / 60.0 + 3.0 / 3600.0)
+  selected = select_location(sm, now)
+  assert selected is not None
+  assert selected[1].latitude == pytest.approx(expected_lat)
+  assert selected[1].longitude == pytest.approx(expected_lon)
+  assert location(sm, now) == (now, (pytest.approx(expected_lon), pytest.approx(expected_lat)), 0., None)
+
+  native = messaging.new_message('gpsLocationExternal', valid=True, logMonoTime=now - 10_000_000)
+  native.gpsLocationExternal = {'source': 'ublox', 'hasFix': True, 'horizontalAccuracy': 12., 'longitude': -90., 'latitude': 30.}
+  sm.send('gpsLocationExternal', native)
+  assert select_location(sm, now)[1].longitude == -90.
