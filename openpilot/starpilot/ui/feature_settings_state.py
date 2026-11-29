@@ -54,6 +54,7 @@ class FeaturePage(StrEnum):
   VEHICLE_RADAR = "vehicle/radar"
   SLC = "slc"
   LANE = "lane"
+  LKA = "lka"
   LANE_CHANGE = "lane_change"
   PROFILES = "profiles"
   PERSONALITIES = "personalities"
