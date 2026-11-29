@@ -12,7 +12,7 @@ from openpilot.starpilot.ui.feature_settings_state import SettingLevel, is_headi
 
 
 class TestVehicleNavigation(unittest.TestCase):
-  def gateway(self, *, supported=True, parked=True, numeric_only=False):
+  def gateway(self, *, supported=True, parked=True, numeric_only=False, lka_supported=False):
     source = ast.parse((Path(__file__).parents[1] / 'settings.py').read_text())
     constants = [node for node in source.body if isinstance(node, ast.Assign) and
                  any(isinstance(target, ast.Name) and target.id in ('PAGES', 'MAX_VIEWS', 'TTL', 'CAR_CONTROL_SECTIONS')
@@ -29,7 +29,7 @@ class TestVehicleNavigation(unittest.TestCase):
     control = row(choices=('Off', 'On'))
     states = {name: SimpleNamespace(page=name, title=name, subtitle='', parked=parked, rows=(), level=SettingLevel.SIMPLE,
                                     row_level=lambda row: SettingLevel.SIMPLE) for name in namespace['PAGES']}
-    pages = ('aol', 'lane_change', 'lane', 'torque', 'torque/developer')
+    pages = ('aol', 'lane_change', 'lane', *(('lka',) if lka_supported else ()), 'torque', 'torque/developer')
     for name in pages:
       states[name].rows = (control,)
     states['torque/developer'].rows = (row(),) if numeric_only else (control,) if supported else ()
@@ -45,6 +45,11 @@ class TestVehicleNavigation(unittest.TestCase):
         result = self.gateway(parked=parked)()
         lateral = next(section for section in result['sections'] if section['id'] == 'lateral')
         self.assertEqual([page['id'] for page in lateral['pages']], ['aol', 'lane_change', 'lane', 'torque', 'torque/developer'])
+
+  def test_subaru_lka_page_appears_in_lateral_section_between_lane_and_torque(self):
+    result = self.gateway(lka_supported=True)()
+    lateral = next(section for section in result['sections'] if section['id'] == 'lateral')
+    self.assertEqual([page['id'] for page in lateral['pages']], ['aol', 'lane_change', 'lane', 'lka', 'torque', 'torque/developer'])
 
   def test_unsupported_developer_controls_remain_hidden(self):
     result = self.gateway(supported=False)()

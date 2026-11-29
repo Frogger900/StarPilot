@@ -346,7 +346,7 @@ class TestLegacy2025Aol(unittest.TestCase):
     self.assertEqual(info_parser.vl['ES_Infotainment']['LKAS_State_Infotainment'], 1)
 
     for audible, expected in (
-      (structs.CarControl.HUDControl.AudibleAlert.none, 3),
+      (structs.CarControl.HUDControl.AudibleAlert.none, 0),
       (structs.CarControl.HUDControl.AudibleAlert.warningSoft, 3),
       (structs.CarControl.HUDControl.AudibleAlert.warningImmediate, 4),
     ):
@@ -473,12 +473,21 @@ class TestLegacy2025Aol(unittest.TestCase):
     self.assertIsNotNone(msg)
     self.assertEqual(msg[1][2:], bytes.fromhex('000000000000'))
 
-    # A controller handoff restores the stock red HUD notification.
+    # Background EyeSight hands-off lockouts remain suppressed while Cruise Main is armed,
+    # and pass through unchanged once Cruise Main is turned off.
     controller.angle_was_active = False
     raw = bytearray(bytes.fromhex('00061e0030000000'))
     raw[0] = (0xC4 + 3 + sum(raw[1:])) & 0xFF
     state.es_lkas_alert_dat = bytes(raw)
+    msg = controller._ascent_lkas_alert(command.as_reader(), state)
+    self.assertIsNotNone(msg)
+    self.assertEqual(msg[1][2:], bytes.fromhex('000000000000'))
+    state.out.cruiseState.available = False
+    raw[1] = 0x07
+    raw[0] = (0xC4 + 3 + sum(raw[1:])) & 0xFF
+    state.es_lkas_alert_dat = bytes(raw)
     self.assertEqual(controller._ascent_lkas_alert(command.as_reader(), state)[1], raw)
+    state.out.cruiseState.available = True
 
     # AOL mode passes debounced hudControl lane visibility directly through to cluster CAN.
     state.lateral_off = False
