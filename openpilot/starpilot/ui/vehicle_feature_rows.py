@@ -156,6 +156,11 @@ def vehicle_rows(self, *, parked, configurable, system_long) -> list[FeatureRow]
                          "Runs once in Park before READY. StarPilot steering and speed control stay off for this startup.")
     rows.append(replace(row, available=row.available and self._readable("KonaRadarTesting"),
                         vehicle_fingerprint=wind_test[0], capability=wind_test))
+  subaru_coop_capability = self._subaru_coop_capability()
+  if subaru_coop_capability is not None:
+    row = self._bool_row("SubaruCoopSteering", "Subaru Co-op Steering", parked and self.authority("parked_preferences"),
+                         "Light steering input smoothly adjusts assisted steering within vehicle limits without disengaging. Applies after the next startup.")
+    rows.append(replace(row, available=row.available and self._readable("SubaruCoopSteering"), capability=subaru_coop_capability))
   avh_capability = self._subaru_avh_capability()
   if avh_capability is not None:
     row = self._bool_row("SubaruAvhStartup", "AVH On at Startup", parked and self.authority("parked_preferences"),

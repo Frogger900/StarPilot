@@ -395,6 +395,10 @@ class FeatureSettingsOwner:
     return commit_exact(self.params, key="LongPitch", max_bytes=128, raw=b"1" if request.value == "On" else b"0",
                         expected=request.expected, authorized=authorized, temp_prefix=".gm-long-pitch-").verified
 
+  def _subaru_coop_capability(self):
+    from openpilot.starpilot.car.subaru.coop_settings import capability
+    return capability(self)
+
   def _subaru_avh_capability(self):
     from openpilot.starpilot.car.subaru.avh_settings import capability
     return capability(self)
@@ -973,6 +977,7 @@ class FeatureSettingsOwner:
           self._pacifica_eco_capability() is not None or
           self._mqb_cluster_takeover_capability() is not None or self._pedal_setup_capability() is not None or
           self.subaru_smoothing.capability() is not None or
+          self._subaru_coop_capability() is not None or
           self._subaru_avh_capability() is not None or self._subaru_startup_capability() is not None or self._subaru_sng_capability() is not None or
           hyundai_software_cruise.capability(self) is not None or stock_slc_settings.capability(self) is not None or
           subaru_software_cruise.capability(self) is not None or
@@ -1518,6 +1523,9 @@ class FeatureSettingsOwner:
       if request.capability == wind_parked_test.capability(self) and request.capability is not None:
         return wind_parked_test.apply(self, request)
       from openpilot.starpilot.car.hyundai.kona_radar_test import apply
+      return apply(self, request)
+    if key == "SubaruCoopSteering":
+      from openpilot.starpilot.car.subaru.coop_settings import apply
       return apply(self, request)
     if key == "SubaruAvhStartup":
       from openpilot.starpilot.car.subaru.avh_settings import apply
