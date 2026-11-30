@@ -1,5 +1,5 @@
 import pytest
-from opendbc.car.subaru.avh import AVH_REQUEST, AVH_STATUS, INPUTS, AvhStartup, avh_request, checksum
+from opendbc.car.subaru.avh import AVH_REQUEST, AVH_STATUS, INPUTS, AvhSources, AvhStartup, avh_request, checksum
 
 def sample(address, counter):
   data = bytearray(8)
@@ -180,3 +180,39 @@ def test_stale_gap_mid_followup_aborts_permanently():
   frames[0x40] = (110.35, sample(0x40, 105))
   assert policy.update(110.35, frames, True, True, False) == []
   assert policy.done
+
+
+def test_avh_sources_same_batch_counter_skip_recovers_and_disqualifier_still_blocks():
+  source = AvhSources()
+  for counter in (14, 15):
+    stamp = 10_000_000_000 + counter * 10_000_000
+    frames = [(address, sample(address, counter), 1) for address in INPUTS]
+    source.observe([(stamp, frames)], boot_ns=stamp, mono_ns=stamp - 9_000_000_000)
+  assert not source.blocked and source.fresh(1.15)
+
+  # Same-packet 0x40 counter jump (15 -> 1) resets sequence without permanently blocking.
+  skip_stamp = 10_170_000_000
+  skip_frames = [(address, sample(address, 1 if address == 0x40 else 0), 1) for address in INPUTS]
+  source.observe([(skip_stamp, skip_frames)], boot_ns=skip_stamp, mono_ns=skip_stamp - 9_000_000_000)
+  assert not source.blocked
+  assert not source.fresh(1.17)
+
+  # Next consecutive 0x40 frame restores full freshness.
+  next_stamp = 10_180_000_000
+  next_frames = [(address, sample(address, 2 if address == 0x40 else 1), 1) for address in INPUTS]
+  source.observe([(next_stamp, next_frames)], boot_ns=next_stamp, mono_ns=next_stamp - 9_000_000_000)
+  assert not source.blocked
+  assert source.fresh(1.18)
+
+  # A disqualifying frame (gas > 0) inside a multi-frame batch must still block permanently
+  # even if a subsequent frame in the same batch clears gas with a skipped counter.
+  disq_source = AvhSources()
+  disq_0x40 = bytearray(sample(0x40, 1))
+  disq_0x40[4] = 1
+  disq_0x40[0] = checksum(0x40, disq_0x40)
+  batch = [
+    (10_000_000_000, [(0x40, bytes(disq_0x40), 1)]),
+    (10_000_000_000, [(0x40, sample(0x40, 3), 1)]),
+  ]
+  disq_source.observe(batch, boot_ns=10_020_000_000, mono_ns=1_020_000_000)
+  assert disq_source.blocked

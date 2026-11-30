@@ -191,16 +191,14 @@ class AvhSources:
           self.sequential[address] = False
           self.source_ns[address] = source
           continue
+        if _disqualifies(address, data):
+          self.blocked = True
         previous = self.frames.get(address)
         counter = data[1] & 15
-        if previous is not None:
-          if counter == previous[1][1] & 15:
-            if data != previous[1]:
-              self.blocked = True
-            continue
-          if source == prev_ns and counter != ((previous[1][1] + 1) & 15):
+        if previous is not None and counter == previous[1][1] & 15:
+          if data != previous[1]:
             self.blocked = True
-            continue
+          continue
         self.sequential[address] = previous is not None and counter == ((previous[1][1] + 1) & 15)
         self.source_ns[address] = source
         self.frames[address] = source / 1e9, data
