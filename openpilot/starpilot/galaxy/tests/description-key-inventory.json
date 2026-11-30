@@ -135,6 +135,7 @@
   "SteerFriction",
   "SteerLatAccel",
   "StockConfidenceBallWidget",
+  "SubaruCoopSteering",
   "TeslaAOLDisengageOnBrake",
   "TeslaWakeOnCAN",
   "ToyotaAutoHold",

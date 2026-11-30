@@ -29,7 +29,7 @@ VEHICLE_PREFERENCE_KEYS = frozenset({
   'TeslaWakeOnCAN', 'DisableOpenpilotLongitudinal', 'LongPitch',
   'VoltSNG', 'SNGHack', 'GMAutoHold',
   'VoltOnePedalMode', 'TeslaCoopSteering', 'TeslaAOLScreenTap',
-  'TeslaAOLDisengageOnBrake', 'SubaruAvhStartup', 'SubaruStopStartOff',
+  'TeslaAOLDisengageOnBrake', 'SubaruAvhStartup', 'SubaruCoopSteering', 'SubaruStopStartOff',
   'SubaruSNG', 'SubaruRedneckCruise', 'ToyotaAutoHold',
   'JeepBrakeHold', 'DriveModeProfiles', 'DriveModeAcceleration',
   'DriveModeDeceleration', 'NostalgiaMode', 'RemapCancelToDistance',

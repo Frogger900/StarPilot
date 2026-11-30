@@ -6,6 +6,10 @@ from opendbc.car.lateral import (AngleSteeringLimits, apply_driver_steer_torque_
                                 apply_steer_angle_limits_vm, common_fault_avoidance)
 from opendbc.car.interfaces import CarControllerBase
 from opendbc.car.subaru import subarucan
+from opendbc.car.subaru.coop_steering import (COOP_OVERRIDE_TORQUE_HIGH_LEGACY, COOP_OVERRIDE_TORQUE_HIGH_SIBLING,
+                                              COOP_OVERRIDE_TORQUE_LOW_LEGACY, COOP_OVERRIDE_TORQUE_LOW_SIBLING,
+                                              COOP_REENGAGE_MAX_STEER_RATE, SubaruCoopSteeringController,
+                                              selected as subaru_coop_selected)
 from opendbc.car.subaru.jacobw_angle import MAX_ANGLE as JACOBW_MAX_ANGLE, filter_angle as jacobw_filter_angle, limit_angle as jacobw_limit_angle
 from opendbc.car.subaru.stock_aol import qualified as subaru_aol_qualified
 from opendbc.car.subaru.values import CAR, FROGGER_ANGLE_SIBLINGS, SUBARU_LKA_CARS, DBC, GLOBAL_ES_ADDR, CanBus, CarControllerParams, SubaruFlags
@@ -64,6 +68,8 @@ class CarController(CarControllerBase):
     self.lka_entry_torque = 0.0
     self.lka_was_nudge = False
     self.lka_rate_ramp = 0.0
+    self.coop_enabled = subaru_coop_selected(CP)
+    self.coop_steer = SubaruCoopSteeringController()
     self.VM = VehicleModel(CP) if CP.carFingerprint in GEN2_ANGLE_PORTS else None
 
     from opendbc.car.subaru.sng import StopAndGo
@@ -83,7 +89,7 @@ class CarController(CarControllerBase):
     self.p = CarControllerParams(CP)
     self.packer = CANPacker(DBC[CP.carFingerprint][Bus.pt])
 
-  def angle_active(self, CS, available, lka_nudge=False, apply_angle=None):
+  def angle_active(self, CS, available, lka_nudge=False, apply_angle=None, coop_active=False):
     if not available:
       self.angle_driver_override = False
       self.angle_override_frames = 0
@@ -91,9 +97,15 @@ class CarController(CarControllerBase):
       return False
     if lka_nudge:
       high, low = (_LKA_OVERRIDE_TORQUE_HIGH, _LKA_OVERRIDE_TORQUE_LOW)
+      reengage_max_rate = _LKA_REENGAGE_MAX_STEER_RATE
+    elif coop_active:
+      high, low = ((COOP_OVERRIDE_TORQUE_HIGH_SIBLING, COOP_OVERRIDE_TORQUE_LOW_SIBLING)
+                   if self.CP.carFingerprint in FROGGER_ANGLE_SIBLINGS
+                   else (COOP_OVERRIDE_TORQUE_HIGH_LEGACY, COOP_OVERRIDE_TORQUE_LOW_LEGACY))
+      reengage_max_rate = COOP_REENGAGE_MAX_STEER_RATE
     else:
       high, low = (150, 100) if self.CP.carFingerprint in (CAR.SUBARU_CROSSTREK_2025, CAR.SUBARU_IMPREZA_2025) else (200, 150)
-    reengage_max_rate = _LKA_REENGAGE_MAX_STEER_RATE if lka_nudge else 2.0
+      reengage_max_rate = 2.0
     raw_torque = float(CS.out.steeringTorque)
     assist_base = self.lka_entry_torque if lka_nudge else 0.0
     if assist_base != 0.0 and raw_torque * assist_base > 0.0:
@@ -355,7 +367,9 @@ class CarController(CarControllerBase):
                            gear_ok and
                            not lateral_off and
                            not CS.out.standstill and not CS.out.steerFaultTemporary and not CS.out.steerFaultPermanent)
-        angle_active = self.angle_active(CS, angle_available, lka_nudge=is_lka_nudge, apply_angle=angle_target)
+        coop_active = self.coop_enabled and not is_lka_mode
+        angle_active = self.angle_active(CS, angle_available, lka_nudge=is_lka_nudge, apply_angle=angle_target,
+                                         coop_active=coop_active)
         if self.CP.carFingerprint in FROGGER_ANGLE_SIBLINGS | {CAR.SUBARU_LEGACY_2025}:
           if angle_active and self.angle_was_active and abs(self.apply_angle_last - CS.out.steeringAngleDeg) > 5.0:
             self.eps_stall_count += 1
@@ -368,6 +382,11 @@ class CarController(CarControllerBase):
             self.eps_stall_count = 0
           if not angle_active and self.angle_filter is not None:
             self.angle_filter.x = CS.out.steeringAngleDeg
+        coop_max_angle = (200.0 if (self.CP.carFingerprint == CAR.SUBARU_LEGACY_2025 and not CC.enabled)
+                          else (JACOBW_MAX_ANGLE if self.CP.carFingerprint in FROGGER_ANGLE_SIBLINGS else 545.0))
+        angle_target = self.coop_steer.update(angle_target, self.apply_angle_last, CS.out.steeringAngleDeg,
+                                              CS.out.steeringTorque, angle_active,
+                                              enabled=coop_active, max_angle=coop_max_angle)
         if self.CP.carFingerprint == CAR.SUBARU_ASCENT_2023 and not self.ascent_angle_initialized:
           self.apply_angle_last = CS.out.steeringAngleDeg
           self.ascent_angle_initialized = True
@@ -406,6 +425,8 @@ class CarController(CarControllerBase):
                                                     self.p, self.VM)
         self.apply_angle_last = apply_angle
         self.angle_was_active = angle_active
+        if not angle_active:
+          self.coop_steer.reset()
         angle_bus = CanBus.main
         set_3 = 2 if is_lka_mode else 3
         can_sends.append(subarucan.create_steering_control_angle(self.packer, apply_angle, angle_active, angle_bus, set_3=set_3))

@@ -2,7 +2,7 @@
 
 from openpilot.starpilot.car.volkswagen.preferences import MUTE_CLUSTER_TAKEOVER
 
-VEHICLE_BOOL_KEYS = frozenset((MUTE_CLUSTER_TAKEOVER, "AlphaLongitudinalEnabled", "SubaruAvhStartup", "SubaruStopStartOff", "SubaruSNG",
+VEHICLE_BOOL_KEYS = frozenset((MUTE_CLUSTER_TAKEOVER, "AlphaLongitudinalEnabled", "SubaruAvhStartup", "SubaruCoopSteering", "SubaruStopStartOff", "SubaruSNG",
                               "SubaruRedneckCruise", "RedneckCruise", "ToyotaEnhancedBsm",
                               "GMPedalLongitudinal", "DisableOpenpilotLongitudinal", "LongPitch", "VoltSNG", "SNGHack", "GMAutoHold", "VoltOnePedalMode",
                               "TeslaCoopSteering", "TeslaAOLDisengageOnBrake", "TeslaSpeedSync",
@@ -30,6 +30,8 @@ def confirmation_question(request):
     return f"{verb} StarPilot speed control after the next startup? Steering stays unchanged."
   if request.key == "SubaruAvhStartup":
     return f"{verb} AVH ON at the next startup? A bounded request runs once in Park with the engine running."
+  if request.key == "SubaruCoopSteering":
+    return f"{verb} Subaru cooperative steering after the next startup? Light steering input smoothly adjusts assisted steering within vehicle limits."
   if request.key == "SubaruStopStartOff":
     return f"{verb} Stop/Start OFF at the next startup? A bounded request runs once while stationary in Park or Neutral."
   if request.key == "SubaruSNG":

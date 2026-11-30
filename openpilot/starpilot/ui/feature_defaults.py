@@ -18,6 +18,7 @@ BOOL_DEFAULTS = {
   "GMPedalLongitudinal": False, "ForceStops": True, "AlwaysAllowUploads": False, "TurnAssist": True,
   "DriveModeProfiles": False, "DriveModeAcceleration": True, "DriveModeDeceleration": True,
   "SubaruAvhStartup": False,
+  "SubaruCoopSteering": False,
   "SubaruStopStartOff": False,
   "ToyotaEnhancedBsm": False,
   "SubaruSNG": False,

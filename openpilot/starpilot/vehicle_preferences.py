@@ -44,6 +44,7 @@ class VehicleStartupPreferences:
   tesla_preap_pedal: PedalSettings | None = field(default=None, kw_only=True)
   subaru_smoothing: Snapshot | None = field(default=None, kw_only=True)
   subaru_avh_startup: bool = field(default=False, kw_only=True)
+  subaru_coop_steering: bool = field(default=False, kw_only=True)
   subaru_stop_start_off: bool = field(default=False, kw_only=True)
   subaru_sng: bool = field(default=False, kw_only=True)
   hyundai_software_cruise: bool = field(default=False, kw_only=True)
@@ -133,6 +134,8 @@ class VehicleStartupPreferences:
                subaru_smoothing=smoothing, subaru_avh_startup=bool(enabled and readable and safe in (None, b"0") and
                     read_saved(params, "IsReleaseBranch", 8) in ((None, True), (b"0", True)) and
                     read_saved(params, "SubaruAvhStartup", 8) == (b"1", True)),
+               subaru_coop_steering=bool(enabled and readable and safe in (None, b"0") and
+                                         read_saved(params, "SubaruCoopSteering", 8) == (b"1", True)),
                subaru_stop_start_off=bool(enabled and readable and safe in (None, b"0") and
                                          read_saved(params, "SubaruStopStartOff", 8) == (b"1", True)),
                subaru_sng=bool(enabled and readable and safe in (None, b"0") and read_saved(params, "SubaruSNG", 8) == (b"1", True)),
@@ -219,6 +222,8 @@ class VehicleStartupPreferences:
     cp = prepare_startup(cp, self.subaru_stop_start_off)
     from opendbc.car.subaru.avh import prepare as prepare_avh
     cp = prepare_avh(cp, self.subaru_avh_startup)
+    from opendbc.car.subaru.coop_steering import prepare as prepare_subaru_coop
+    cp = prepare_subaru_coop(cp, self.subaru_coop_steering)
     from opendbc.car.gm.values import apply_gm_auto_hold, apply_volt_one_pedal
     from openpilot.starpilot.car.tesla.preap_preferences import prepare_stock
     prepare_stock(cp, self.tesla_preap_stock, self.tesla_preap_radar, self.tesla_preap_pedal)
@@ -314,6 +319,8 @@ class VehicleStartupPreferences:
       enhanced_bsm.prepare(cp, self.toyota_enhanced_bsm)
 
     prepare_smoothing(cp, self.subaru_smoothing)
+    from opendbc.car.subaru.coop_steering import prepare as prepare_subaru_coop
+    prepare_subaru_coop(cp, self.subaru_coop_steering)
 
   def configure_controller(self, ci) -> None:
     from opendbc.car.gm.values import (CAR, is_bolt_euv_longitudinal, is_volt_longitudinal, is_gm_auto_hold,

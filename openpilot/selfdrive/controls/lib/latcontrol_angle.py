@@ -2,6 +2,8 @@ import math
 
 from openpilot.cereal import log
 from opendbc.car.honda.values import CAR as HONDA_CAR, HondaFlags, accord_angle_at_own_ratio
+from opendbc.car.subaru.coop_steering import COOP_TORQUE_DEADZONE
+from opendbc.car.subaru.values import SubaruFlags
 from openpilot.selfdrive.controls.lib.latcontrol import LatControl
 from openpilot.starpilot.car.subaru.angle_tune import _ascent_angle_tracking_target, _ascent_low_speed_angle_target
 
@@ -14,12 +16,18 @@ class LatControlAngle(LatControl):
     super().__init__(CP, CI, dt)
     self.is_ascent = CP.brand == 'subaru' and CP.carFingerprint == 'SUBARU_ASCENT_2023'
     self.ascent_angle_target = None
+    self.is_subaru_coop = CP.brand == 'subaru' and bool(CP.flags & SubaruFlags.COOP_STEERING)
+    self.subaru_coop_grace = 0.0
     self.sat_check_min_speed = 5.
     # Accord on the angle-loop EPS: the EPS angle loop lags 0.3-0.6 s, so a raw angle-error rule flags ordinary turn
     # entries; its carcontroller limits the setpoint itself (lateral accel/jerk, error clip), so use carOutput instead
     self.is_accord_angle_loop = CP.brand == "honda" and bool(CP.flags & HondaFlags.EPS_ANGLE_LOOP_FW)
     self.use_steer_limited_by_safety = CP.brand in ("tesla", "hyundai") or self.is_accord_angle_loop
     self.is_accord = CP.carFingerprint == HONDA_CAR.HONDA_ACCORD
+
+  def reset(self):
+    super().reset()
+    self.subaru_coop_grace = 0.0
 
   def update(self, active, CS, VM, params, steer_limited_by_safety, desired_curvature, curvature_limited, lat_delay):
     angle_log = log.ControlsState.LateralAngleState.new_message()
@@ -28,6 +36,7 @@ class LatControlAngle(LatControl):
       angle_log.active = False
       angle_steers_des = float(CS.steeringAngleDeg)
       self.ascent_angle_target = angle_steers_des
+      self.subaru_coop_grace = 0.0
     else:
       angle_log.active = True
       angle_steers_des = math.degrees(VM.get_steer_from_curvature(-desired_curvature, CS.vEgo, params.roll))
@@ -42,6 +51,11 @@ class LatControlAngle(LatControl):
           angle_steers_des, self.ascent_angle_target, CS.vEgo, bool(CS.steeringPressed), self.dt)
         angle_steers_des = _ascent_angle_tracking_target(
           self.ascent_angle_target, CS.steeringAngleDeg, CS.vEgo, bool(CS.steeringPressed))
+      if self.is_subaru_coop:
+        if abs(CS.steeringTorque) > COOP_TORQUE_DEADZONE:
+          self.subaru_coop_grace = 0.8
+        else:
+          self.subaru_coop_grace = max(0.0, self.subaru_coop_grace - self.dt)
 
     if self.use_steer_limited_by_safety:
       # these cars' carcontrollers calculate max lateral accel and jerk, so we can rely on carOutput for saturation
@@ -50,6 +64,8 @@ class LatControlAngle(LatControl):
       # for cars which use a method of limiting torque such as a torque signal (Nissan and Toyota)
       # or relying on EPS (Ford Q3), carOutput does not capture maxing out torque  # TODO: this can be improved
       angle_control_saturated = abs(angle_steers_des - CS.steeringAngleDeg) > STEER_ANGLE_SATURATION_THRESHOLD
+      if self.is_subaru_coop and self.subaru_coop_grace > 0.0:
+        angle_control_saturated = False
     angle_log.saturated = bool(self._check_saturation(angle_control_saturated, CS, False, curvature_limited))
     angle_log.steeringAngleDeg = float(CS.steeringAngleDeg)
     angle_log.steeringAngleDesiredDeg = angle_steers_des

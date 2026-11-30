@@ -32,13 +32,13 @@ def qualified(cp, *, marked_only=False):
     if cp.flags & SubaruFlags.STOP_START_OFF:
       expected |= int(SubaruSafetyFlags.STOP_START_BUTTON)
   if cp.carFingerprint == CAR.SUBARU_LEGACY_2025:
-    allowed |= int(SubaruFlags.STOP_START_OFF | SubaruFlags.AVH_STARTUP | SubaruFlags.ASCENT_LKAS_ALERT)
+    allowed |= int(SubaruFlags.STOP_START_OFF | SubaruFlags.AVH_STARTUP | SubaruFlags.ASCENT_LKAS_ALERT | SubaruFlags.COOP_STEERING)
     if cp.flags & SubaruFlags.AVH_STARTUP:
       expected |= int(SubaruSafetyFlags.AVH_STARTUP)
     if cp.flags & SubaruFlags.STOP_START_OFF:
       expected |= int(SubaruSafetyFlags.STOP_START_BUTTON)
   if cp.carFingerprint in FROGGER_ANGLE_SIBLINGS:
-    allowed |= int(SubaruFlags.AVH_STARTUP | SubaruFlags.ASCENT_LKAS_ALERT)
+    allowed |= int(SubaruFlags.AVH_STARTUP | SubaruFlags.ASCENT_LKAS_ALERT | SubaruFlags.COOP_STEERING)
     if cp.flags & SubaruFlags.AVH_STARTUP:
       expected |= int(SubaruSafetyFlags.AVH_STARTUP)
     if cp.flags & SubaruFlags.ASCENT_LKAS_ALERT:

@@ -382,6 +382,10 @@ class FeatureSettingsOwner:
     return commit_exact(self.params, key="LongPitch", max_bytes=128, raw=b"1" if request.value == "On" else b"0",
                         expected=request.expected, authorized=authorized, temp_prefix=".gm-long-pitch-").verified
 
+  def _subaru_coop_capability(self):
+    from openpilot.starpilot.car.subaru.coop_settings import capability
+    return capability(self)
+
   def _subaru_avh_capability(self):
     from openpilot.starpilot.car.subaru.avh_settings import capability
     return capability(self)
@@ -867,6 +871,7 @@ class FeatureSettingsOwner:
           self._toyota_sng_capability() is not None or self._jeep_hold_capability() is not None or
           self._mqb_cluster_takeover_capability() is not None or self._pedal_setup_capability() is not None or
           self.subaru_smoothing.capability() is not None or
+          self._subaru_coop_capability() is not None or
           self._subaru_avh_capability() is not None or self._subaru_startup_capability() is not None or self._subaru_sng_capability() is not None or
           hyundai_software_cruise.capability(self) is not None or subaru_software_cruise.capability(self) is not None or
           self._gm_stop_capability("VoltSNG") is not None or
@@ -965,6 +970,11 @@ class FeatureSettingsOwner:
           row = replace(row, reason="Factory camera not detected. Turn this setting off and restart to restore StarPilot speed control.")
         rows.append(replace(row, available=row.available and self._readable("DisableOpenpilotLongitudinal"),
                             capability=bolt_capability))
+      subaru_coop_capability = self._subaru_coop_capability()
+      if subaru_coop_capability is not None:
+        row = self._bool_row("SubaruCoopSteering", "Subaru Co-op Steering", parked and self.authority("parked_preferences"),
+                             "Light steering input smoothly adjusts assisted steering within vehicle limits without disengaging. Applies after the next startup.")
+        rows.append(replace(row, available=row.available and self._readable("SubaruCoopSteering"), capability=subaru_coop_capability))
       avh_capability = self._subaru_avh_capability()
       if avh_capability is not None:
         row = self._bool_row("SubaruAvhStartup", "AVH On at Startup", parked and self.authority("parked_preferences"),
@@ -1532,6 +1542,9 @@ class FeatureSettingsOwner:
       return self._apply_bolt_disable(request)
     if key in ("DeveloperUI", "LatSmoothSeconds"):
       return self.subaru_smoothing.apply(request)
+    if key == "SubaruCoopSteering":
+      from openpilot.starpilot.car.subaru.coop_settings import apply
+      return apply(self, request)
     if key == "SubaruAvhStartup":
       from openpilot.starpilot.car.subaru.avh_settings import apply
       return apply(self, request)
