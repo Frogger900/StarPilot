@@ -53,7 +53,7 @@ class LatControlAngle(LatControl):
           self.ascent_angle_target, CS.steeringAngleDeg, CS.vEgo, bool(CS.steeringPressed))
       if self.is_subaru_coop:
         if abs(CS.steeringTorque) > COOP_TORQUE_DEADZONE:
-          self.subaru_coop_grace = 0.8
+          self.subaru_coop_grace = 1.2
         else:
           self.subaru_coop_grace = max(0.0, self.subaru_coop_grace - self.dt)
 

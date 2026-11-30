@@ -386,7 +386,7 @@ class CarController(CarControllerBase):
                           else (JACOBW_MAX_ANGLE if self.CP.carFingerprint in FROGGER_ANGLE_SIBLINGS else 545.0))
         angle_target = self.coop_steer.update(angle_target, self.apply_angle_last, CS.out.steeringAngleDeg,
                                               CS.out.steeringTorque, angle_active,
-                                              enabled=coop_active, max_angle=coop_max_angle)
+                                              enabled=coop_active, max_angle=coop_max_angle, v_ego=CS.out.vEgo)
         if self.CP.carFingerprint == CAR.SUBARU_ASCENT_2023 and not self.ascent_angle_initialized:
           self.apply_angle_last = CS.out.steeringAngleDeg
           self.ascent_angle_initialized = True

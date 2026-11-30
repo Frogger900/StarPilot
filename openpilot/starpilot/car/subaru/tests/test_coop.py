@@ -131,7 +131,7 @@ def test_latcontrol_angle_coop_saturation_grace():
   assert not any(sat_coop)
   assert any(sat_off)
 
-  # Once hands-off (>0.8s grace + >1.0s steerLimitTimer) with genuine persistent >2.5 deg error, saturation still triggers.
+  # Once hands-off (>1.2s grace + >1.0s steerLimitTimer) with genuine persistent >2.5 deg error, saturation still triggers.
   cs.steeringTorque = 0.0
   triggered = False
   for _ in range(250):

@@ -138,3 +138,33 @@ def test_stale_backlog_disqualifying_bad_checksum_and_backwards_still_block():
   backwards.observe([(10_040_000_000, [(0x40, sample(0x40, 1), 1)])],
                     boot_ns=10_500_000_000, mono_ns=1_500_000_000)
   assert backwards.blocked
+
+
+def test_same_batch_counter_skip_recovers_without_blocking():
+  from opendbc.car.subaru.avh import AvhSources, INPUTS, checksum
+  from opendbc.car.subaru.tests.test_avh import sample
+  source = AvhSources()
+  for counter in (14, 15):
+    stamp = 10_000_000_000 + counter * 10_000_000
+    source.observe([(stamp, [(a, sample(a, counter), 1) for a in INPUTS])],
+                   boot_ns=stamp, mono_ns=stamp - 9_000_000_000)
+  assert not source.blocked and source.fresh(1.15)
+
+  # Single dropped 0x40 frame in same timestamp batch resets sequential[0x40] instead of blocking.
+  skip_stamp = 10_170_000_000
+  source.observe([(skip_stamp, [(a, sample(a, 1 if a == 0x40 else 0), 1) for a in INPUTS])],
+                 boot_ns=skip_stamp, mono_ns=skip_stamp - 9_000_000_000)
+  assert not source.blocked and not source.fresh(1.17)
+
+  next_stamp = 10_180_000_000
+  source.observe([(next_stamp, [(a, sample(a, 2 if a == 0x40 else 1), 1) for a in INPUTS])],
+                 boot_ns=next_stamp, mono_ns=next_stamp - 9_000_000_000)
+  assert not source.blocked and source.fresh(1.18)
+
+  disq = AvhSources()
+  bad = bytearray(sample(0x40, 1))
+  bad[4] = 1
+  bad[0] = checksum(0x40, bad)
+  disq.observe([(10_000_000_000, [(0x40, bytes(bad), 1), (0x40, sample(0x40, 3), 1)])],
+               boot_ns=10_020_000_000, mono_ns=1_020_000_000)
+  assert disq.blocked
