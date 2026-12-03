@@ -457,6 +457,7 @@ class TestLaneKeepController(unittest.TestCase):
 
   def test_controlsd_lka_branch_binds_required_locals(self):
     import ast
+    import builtins
     from pathlib import Path
 
     controlsd_path = Path(__file__).resolve().parents[3] / "selfdrive" / "controls" / "controlsd.py"
@@ -472,12 +473,36 @@ class TestLaneKeepController(unittest.TestCase):
     lka_if = lka_ifs[-1]
     if_idx = state_control.body.index(lka_if)
 
+    module_defs = set(dir(builtins)) | {"__name__", "__file__", "__doc__"}
+    for n in tree.body:
+      if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        module_defs.add(n.name)
+      elif isinstance(n, ast.Import):
+        for a in n.names:
+          module_defs.add(a.asname or a.name.split(".")[0])
+      elif isinstance(n, ast.ImportFrom):
+        for a in n.names:
+          module_defs.add(a.asname or a.name)
+      elif isinstance(n, ast.Assign):
+        for target in n.targets:
+          for sub in ast.walk(target):
+            if isinstance(sub, ast.Name):
+              module_defs.add(sub.id)
+      elif isinstance(n, ast.AnnAssign) and isinstance(n.target, ast.Name):
+        module_defs.add(n.target.id)
+
     def _assigned_locals(stmts):
       names = set()
       for stmt in stmts:
         for node in ast.walk(stmt):
           if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
             names.add(node.id)
+          elif isinstance(node, ast.Import):
+            for a in node.names:
+              names.add(a.asname or a.name.split(".")[0])
+          elif isinstance(node, ast.ImportFrom):
+            for a in node.names:
+              names.add(a.asname or a.name)
       return names
 
     def _loaded_locals(stmts):
@@ -500,6 +525,16 @@ class TestLaneKeepController(unittest.TestCase):
     # lane_base_curvature is only read when self.last_lane_centering_result is set (inside `else:`).
     only_else = (else_assigned - body_assigned - prior_assigned - {"lane_base_curvature"}) & post_loaded
     self.assertEqual(only_else, set(), f"Locals bound only in `else:` and read later: {sorted(only_else)}")
+
+    # Every symbol referenced inside LKA state_control branches must be defined or imported.
+    for node in state_control.body:
+      if isinstance(node, ast.If) and isinstance(node.test, ast.Name) and node.test.id in ("lka_can_run", "lka_actuating"):
+        node_idx = state_control.body.index(node)
+        scope_prior = _assigned_locals(state_control.body[:node_idx]) | {arg.arg for arg in state_control.args.args}
+        branch_loaded = _loaded_locals(node.body)
+        branch_assigned = _assigned_locals(node.body)
+        undefined = branch_loaded - (scope_prior | branch_assigned | module_defs)
+        self.assertEqual(undefined, set(), f"Undefined symbol(s) in `if {node.test.id}:`: {sorted(undefined)}")
 
   def test_confirmed_recede_releases_promptly_without_chatter_and_catches_redrift(self):
     lka = LaneKeepController()

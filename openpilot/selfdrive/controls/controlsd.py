@@ -25,6 +25,7 @@ from openpilot.selfdrive.controls.lib.drive_helpers import clip_curvature
 from openpilot.selfdrive.controls.lib.highway_correction_gain import HighwayCorrectionGain, read_gain
 from openpilot.selfdrive.controls.lib.lanekeep import (
   DEFAULT_VEHICLE_HALF_WIDTH,
+  LKA_MAX_INWARD_ACCEL_MPS2,
   LaneKeepAlert,
   LaneKeepController,
   _update_line_visibility,
