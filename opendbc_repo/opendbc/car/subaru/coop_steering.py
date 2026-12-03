@@ -5,6 +5,7 @@ DT_LAT_CTRL = 0.02
 COOP_TORQUE_DEADZONE = 55.0
 COOP_TORQUE_FULL_BLEND = 150.0
 COOP_RESISTANCE_LAG_DEG = 0.80
+COOP_UNWIND_LEAD_DEG = 0.80
 COOP_LAG_TAPER_START_TORQUE = 185.0
 COOP_LAG_TAPER_END_TORQUE = 250.0
 COOP_RESUME_RAMP_ACCEL_DEG_S2 = 22.0
@@ -85,10 +86,12 @@ class SubaruCoopSteeringController:
       ))
       follow_angle = meas_angle - sign * lag
 
-      # Monotonically track the driver's push and hold position when easing grip above the deadzone
-      # so relaxing torque does not snap the wheel back toward model_angle before release.
+      # Track the driver's push, hold position across light grip relaxation (no snap-back),
+      # and follow caster-guided corner unwinds once the wheel unwinds past the lead band.
       if sign * (follow_angle - apply_angle_last) > 0.0:
         follow_target = apply_angle_last + blend * (follow_angle - apply_angle_last)
+      elif sign * (apply_angle_last - meas_angle) > COOP_UNWIND_LEAD_DEG:
+        follow_target = meas_angle + sign * COOP_UNWIND_LEAD_DEG
       else:
         follow_target = apply_angle_last
 
