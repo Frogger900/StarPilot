@@ -15,6 +15,7 @@ from opendbc.car.subaru.coop_steering import (
   COOP_RESUME_RAMP_ACCEL_DEG_S2,
   COOP_TORQUE_DEADZONE,
   COOP_TORQUE_FULL_BLEND,
+  COOP_UNWIND_LEAD_DEG,
   SubaruCoopSteeringController,
   eligible,
   prepare,
@@ -131,6 +132,33 @@ class TestSubaruCoopSteeringLaw(unittest.TestCase):
       held = ctrl.update(0.0, apply_last, 8.6, trq, True, enabled=True, max_angle=200.0)
       self.assertAlmostEqual(held, apply_last, places=6)
       self.assertTrue(ctrl.coop_active)
+
+  def test_caster_guided_unwind_tracks_wheel_back_without_apex_freeze_in_both_signs(self):
+    for sign in (-1.0, 1.0):
+      for trq in (60.0, 160.0):
+        ctrl = SubaruCoopSteeringController()
+        self.assertEqual(ctrl.update(120.0 * sign, 120.0 * sign, 120.0 * sign, 0.0, True, enabled=True, max_angle=200.0), 120.0 * sign)
+        apply_last = 142.7 * sign
+        model_angle = 120.0 * sign
+
+        # Within COOP_UNWIND_LEAD_DEG (0.50 <= 0.80 deg), hold steady without slipping down.
+        held = ctrl.update(model_angle, apply_last, (142.7 - 0.5) * sign, trq * sign, True, enabled=True, max_angle=200.0)
+        self.assertAlmostEqual(held, apply_last, places=6)
+        self.assertTrue(ctrl.coop_active)
+
+        # Past COOP_UNWIND_LEAD_DEG, smoothly follow the wheel's unwind keeping |target - meas| == COOP_UNWIND_LEAD_DEG.
+        for meas_abs in (141.0, 135.0, 125.0):
+          apply_last = ctrl.update(model_angle, apply_last, meas_abs * sign, trq * sign, True, enabled=True, max_angle=200.0)
+          self.assertAlmostEqual(apply_last, (meas_abs + COOP_UNWIND_LEAD_DEG) * sign, places=4)
+
+        # Once meas + sign * COOP_UNWIND_LEAD_DEG crosses model_angle, clamp cleanly at model_angle.
+        at_model = ctrl.update(model_angle, apply_last, 118.0 * sign, trq * sign, True, enabled=True, max_angle=200.0)
+        self.assertAlmostEqual(at_model, model_angle, places=4)
+
+        # Direction guard remains intact if the model commands further in sign than follow_target.
+        further_model = 150.0 * sign
+        out_further = ctrl.update(further_model, 142.7 * sign, 140.0 * sign, trq * sign, True, enabled=True, max_angle=200.0)
+        self.assertAlmostEqual(out_further, further_model, places=4)
 
   def test_smooth_release_ramp_and_mid_ramp_regrab(self):
     ctrl = SubaruCoopSteeringController()
@@ -311,11 +339,13 @@ class TestSubaruCoopCarControllerAndPandaSafety(unittest.TestCase):
           state.out.standstill = False
           angle = 0.0
           # Phase 1: baseline -> Phase 2: gentle nudge -> Phase 3: turn assist ->
-          # Phase 4: release ramp -> Phase 5: hard breakaway -> Phase 6: settle & re-engage
+          # Phase 4: caster-guided unwind -> Phase 5: release ramp ->
+          # Phase 6: hard breakaway -> Phase 7: settle & re-engage
           phases = (
             [(0.0, 0.0, 0.0) for _ in range(10)] +
             [(0.0, 120.0, 0.4) for _ in range(25)] +
             [(15.0, 150.0, 0.8) for _ in range(25)] +
+            [(5.0, 120.0, -0.5) for _ in range(20)] +
             [(5.0, 20.0, -0.3) for _ in range(35)] +
             [(5.0, 360.0, 1.2) for _ in range(5)] +
             [(5.0, 10.0, 0.0) for _ in range(25)]
