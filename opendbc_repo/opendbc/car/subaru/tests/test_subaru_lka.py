@@ -9,6 +9,7 @@ from opendbc.car.subaru.interface import CarInterface
 from opendbc.car.subaru.tests.test_ascent_angle import setup_controller, step
 from opendbc.car.subaru.values import CAR, CanBus, DBC, FROGGER_ANGLE_SIBLINGS, SUBARU_LKA_CARS
 from opendbc.safety.tests import test_subaru_gen2_angle_pair as pair
+from opendbc.safety.tests.libsafety import libsafety_py
 
 
 def _step_to_hud(controller, command, state):
@@ -850,6 +851,92 @@ class TestSubaruLka(unittest.TestCase):
         if alert is not None and alert[1][2] == 0x1B:
           second_cycle_chimes += 1
       self.assertEqual(second_cycle_chimes, 3, car)
+
+  def test_lka_blindspot_escalation_override_hud_and_panda_safety(self):
+    cp, controller, command, state = setup_controller(CAR.SUBARU_LEGACY_2025)
+    state.lka_armed = True
+    state.out.cruiseState.available = True
+    state.out.gearShifter = structs.CarState.GearShifter.drive
+    state.out.standstill = False
+    state.out.vEgo = 20.0
+    state.out.vEgoRaw = 20.0
+    state.out.steeringAngleDeg = 0.0
+    state.out.steeringRateDeg = 0.0
+    state.out.leftBlindspot = True
+    state.out.leftBlinker = True
+    command.enabled = False
+    command.latActive = True
+    command.hudControl.leftLaneVisible = True
+    command.hudControl.leftLaneDepart = True
+    command.actuators.steeringAngleDeg = -8.0
+
+    # Raised blind-spot override ceiling: 210 CAN stays active (LKAS_Request == 1), 250 CAN overrides to 0.
+    state.out.steeringTorque = 210.0
+    for _ in range(4):
+      _, decoded = step(controller, command, state)
+    self.assertEqual(decoded['LKAS_Request'], 1)
+    self.assertEqual(decoded['SET_3'], 2)
+
+    # Amber HUD departure line stays visible even when leftBlinker == True during active leftLaneDepart + leftBlindspot.
+    hud = _step_to_hud(controller, command, state)
+    self.assertEqual(hud['LKAS_Left_Line_Visible'], 3)
+
+    state.out.steeringTorque = 250.0
+    step(controller, command, state)
+    _, decoded = step(controller, command, state)
+    self.assertEqual(decoded['LKAS_Request'], 0)
+
+    # Real Panda libsafety verification for _LKA_BSD_ANGLE_LIMITS across speeds 5, 15, 25, 35 m/s.
+    packer, frames = pair.TestSubaruGen2AnglePair.sources(CAR.SUBARU_LEGACY_2025, cruise=True, speed=72.0)
+    safety = libsafety_py.libsafety
+    safety.set_alternative_experience(0)
+    safety.set_safety_hooks(cp.safetyConfigs[0].safetyModel.raw, cp.safetyConfigs[0].safetyParam)
+    safety.init_tests()
+    safety.set_timer(1_000_000)
+    try:
+      required = {0x40, 0x119, 0x11A, 0x13A, 0x13C, 0x222, 0x321}
+      for f in frames:
+        if f[0] in required:
+          self.assertTrue(safety.safety_rx_hook(pair.TestSubaruGen2AnglePair.packet(f)))
+      safety.safety_tick()
+      self.assertTrue(safety.get_controls_allowed())
+
+      tick_idx = 0
+      for v_mps in (5.0, 15.0, 25.0, 35.0):
+        _, c_bsd, cmd_bsd, st_bsd = setup_controller(CAR.SUBARU_LEGACY_2025)
+        c_bsd.apply_angle_last = 0.0
+        st_bsd.lka_armed = True
+        st_bsd.out.cruiseState.available = True
+        st_bsd.out.gearShifter = structs.CarState.GearShifter.drive
+        st_bsd.out.standstill = False
+        st_bsd.out.vEgo = v_mps
+        st_bsd.out.vEgoRaw = v_mps
+        st_bsd.out.leftBlindspot = True
+        st_bsd.out.steeringTorque = 150.0
+        st_bsd.out.steeringRateDeg = 0.0
+        cmd_bsd.enabled = False
+        cmd_bsd.latActive = True
+        cmd_bsd.hudControl.leftLaneDepart = True
+        angle = 0.0
+        wheel_spd_kph = v_mps * 3.6
+        for step_i in range(25):
+          tick_idx += 1
+          safety.set_timer(1_000_000 + tick_idx * 20_000)
+          spd_msg = packer.make_can_msg('Wheel_Speeds', 1, {'FL': wheel_spd_kph, 'FR': wheel_spd_kph,
+                                                            'RL': wheel_spd_kph, 'RR': wheel_spd_kph})
+          meas_msg = packer.make_can_msg('Steering_2', 0, {'Steering_Angle': angle})
+          self.assertTrue(safety.safety_rx_hook(pair.TestSubaruGen2AnglePair.packet(spd_msg)))
+          self.assertTrue(safety.safety_rx_hook(pair.TestSubaruGen2AnglePair.packet(meas_msg)))
+          st_bsd.out.steeringAngleDeg = angle
+          cmd_bsd.actuators.steeringAngleDeg = angle - 12.0 if step_i < 15 else angle + 6.0
+          steer, decoded = step(c_bsd, cmd_bsd, st_bsd)
+          self.assertTrue(safety.safety_tx_hook(pair.TestSubaruGen2AnglePair.packet(steer)),
+                          f"Panda rejected BSD LKA frame at v={v_mps} step={step_i} out={decoded['LKAS_Output']}")
+          angle = decoded['LKAS_Output']
+    finally:
+      safety.set_alternative_experience(0)
+      safety.set_safety_hooks(structs.CarParams.SafetyModel.noOutput, 0)
+      safety.init_tests()
 
 
 if __name__ == '__main__':

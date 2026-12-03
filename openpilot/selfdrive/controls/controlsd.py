@@ -169,6 +169,7 @@ class Controls:
     self._prev_lka_mode_settings: tuple[bool, bool] | None = None
     self._prev_lkas_button_pressed = False
     self.lka_entry_curvature = 0.0
+    self.lka_peak_curvature = 0.0
     self.lka_entry_side = None
     self.lka_entry_cooldown = 0.0
     self.lka_parallel_blend = 0.0
@@ -630,6 +631,8 @@ class Controls:
         dt=DT_CTRL,
         model_updated=bool(self.sm.updated['modelV2']),
         torque_unit_nm=False,
+        left_blindspot=bool(CS.leftBlindspot),
+        right_blindspot=bool(CS.rightBlindspot),
       )
     else:
       self.lka.reset(full=not self.lka_armed)
@@ -639,6 +642,7 @@ class Controls:
       cur_lka_side = "right" if (self.lka.desired_curvature < 0.0 or (self.lka.desired_curvature == 0.0 and self.lka.right_line_state == 3)) else "left"
       if not self.lka_was_active or self.lka_entry_side != cur_lka_side:
         self.lka_entry_curvature = self.curvature
+        self.lka_peak_curvature = self.curvature
         self.lka_parallel_blend = 0.0
         self.lka_release_blend = 0.0
       self.lka_entry_side = cur_lka_side
@@ -648,6 +652,7 @@ class Controls:
       self.lka_entry_cooldown = max(0.0, self.lka_entry_cooldown - DT_CTRL)
       if self.lka_entry_cooldown <= 0.0:
         self.lka_parallel_blend = 0.0
+        self.lka_peak_curvature = 0.0
         self.lka_entry_side = None
       else:
         self.lka_parallel_blend *= float(0.25 / (0.25 + DT_CTRL))
@@ -738,8 +743,13 @@ class Controls:
         d_dot=d_dot_cur,
         v_ego=CS.vEgo,
         nudge_right=nudge_right,
+        max_inward_accel=float(getattr(self.lka, "inward_accel_cap", LKA_MAX_INWARD_ACCEL_MPS2)),
+        lka_peak_curvature=self.lka_peak_curvature,
+        road_curvature=float(model_v2.action.desiredCurvature) if hasattr(model_v2, "action") else 0.0,
+        d_err=float(getattr(self.lka, "active_d_err", 0.0)),
       )
       self.lka_entry_curvature = updated_anchor
+      self.lka_peak_curvature = max(self.lka_peak_curvature, guided_curv) if nudge_right else min(self.lka_peak_curvature, guided_curv)
 
       rel_blend = float(getattr(self, "lka_release_blend", 0.0))
       if nudge_holding and not inward_driver_steer:
@@ -751,7 +761,7 @@ class Controls:
       self.lka_release_blend = rel_blend
 
       new_desired_curvature = guided_curv + rel_blend * (self.curvature - guided_curv)
-      new_desired_curvature = max(self.curvature, new_desired_curvature) if nudge_right else min(self.curvature, new_desired_curvature)
+      new_desired_curvature = max(self.lka_entry_curvature, new_desired_curvature) if nudge_right else min(self.lka_entry_curvature, new_desired_curvature)
       if inward_driver_steer:
         new_desired_curvature = self.curvature
         if suppress_centering:

@@ -3,8 +3,12 @@ from types import SimpleNamespace
 import unittest
 
 from openpilot.selfdrive.controls.lib.lanekeep import (
+  BSD_MAX_LAT_ACCEL,
   DT_CTRL,
+  LKA_HANDS_OFF_MAX_LAT_ACCEL,
   LKA_MAX_INWARD_ACCEL_MPS2,
+  LKA_OUTSIDE_CURVE_MAX_LAT_ACCEL,
+  LKA_PUSH_MAX_LAT_ACCEL,
   LaneKeepAlert,
   LaneKeepController,
   _update_line_visibility,
@@ -542,6 +546,277 @@ class TestLaneKeepController(unittest.TestCase):
           reengaged = True
     self.assertTrue(reengaged)
     self.assertGreater(lka.desired_curvature, 0.0)
+
+  def test_guided_curvature_unwinds_lka_added_angle_without_pulling_driver_outward(self):
+    v_ego = 25.0
+    # 1. When current_curvature is within lka_peak_curvature (added by LKA itself), guided unwinds back toward anchor as d_dot -> 0.
+    anchor = 0.0
+    lka_peak = 0.0005
+    guided_unwound, anchor_out = compute_lka_guided_curvature(
+      current_curvature=0.00045,
+      anchor_curvature=anchor,
+      lka_desired_curvature=0.0001,
+      d_dot=0.0,
+      v_ego=v_ego,
+      nudge_right=True,
+      lka_peak_curvature=lka_peak,
+    )
+    self.assertEqual(anchor_out, 0.0)
+    self.assertAlmostEqual(guided_unwound, 0.0001, places=7)
+
+    # 2. If driver actively turned further inward beyond lka_peak_curvature, 0% outward pull remains enforced.
+    guided_driver, _ = compute_lka_guided_curvature(
+      current_curvature=0.0012,
+      anchor_curvature=anchor,
+      lka_desired_curvature=0.0002,
+      d_dot=0.0,
+      v_ego=v_ego,
+      nudge_right=True,
+      lka_peak_curvature=lka_peak,
+    )
+    self.assertEqual(guided_driver, 0.0012)
+
+    # 3. One-way outside-curve rail supports right turn (+road_curvature) on left boundary up to LKA_OUTSIDE_CURVE_MAX_LAT_ACCEL,
+    # while an inside-curve touch (-road_curvature) produces zero outward curve rail.
+    outside_guided, _ = compute_lka_guided_curvature(
+      current_curvature=0.0,
+      anchor_curvature=0.0,
+      lka_desired_curvature=0.0002,
+      d_dot=0.0,
+      v_ego=v_ego,
+      nudge_right=True,
+      lka_peak_curvature=0.0,
+      road_curvature=0.0012,
+      d_err=0.10,
+    )
+    inside_guided, _ = compute_lka_guided_curvature(
+      current_curvature=0.0,
+      anchor_curvature=0.0,
+      lka_desired_curvature=0.0002,
+      d_dot=0.0,
+      v_ego=v_ego,
+      nudge_right=True,
+      lka_peak_curvature=0.0,
+      road_curvature=-0.0020,
+      d_err=0.10,
+    )
+    self.assertAlmostEqual(inside_guided, 0.0002, places=7)
+    self.assertGreater(outside_guided, 0.0010)
+    self.assertLessEqual(outside_guided * v_ego * v_ego, LKA_OUTSIDE_CURVE_MAX_LAT_ACCEL + LKA_MAX_INWARD_ACCEL_MPS2 + 1e-6)
+
+  def test_closed_loop_hands_off_line_ride_no_bounce_and_escalates_5s_10s_15s(self):
+    lka = LaneKeepController()
+    v_ego = 25.0  # ~56 mph
+    left_y = -1.04
+    curv = 0.0
+    anchor = 0.0
+    peak = 0.0
+    was_active = False
+    lat_vel_out = 0.15  # positive = drifting outward (left, increasing left_y toward 0, d_left_dot = -lat_vel_out)
+    crown_accel_out = 0.08  # gentle road crown / cross-slope holding car leaned lightly against the line
+    max_d_left = -99.0
+    min_d_left = 99.0
+    off_ticks = 0
+    alerts_seen = set()
+
+    for tick in range(1600):
+      left_y += lat_vel_out * DT_CTRL
+      # Straight road kinematics: positive vehicle curvature turns right (inward away from left line)
+      lat_vel_out += (crown_accel_out - curv * (v_ego * v_ego)) * DT_CTRL
+      right_y = left_y + 3.6
+      lka.update(
+        _model(left_y=left_y, right_y=right_y),
+        v_ego=v_ego,
+        steering_angle_deg=0.0,
+        steering_torque=0.0,
+        model_updated=(tick % 5 == 0),
+      )
+      alerts_seen.add(lka.alert)
+      d_left = -left_y - (lka.w_half + lka.camera_offset)
+      min_d_left = min(min_d_left, d_left)
+      if lka.active:
+        max_d_left = max(max_d_left, d_left)
+        if not was_active:
+          anchor = curv
+          peak = curv
+        guided, anchor = compute_lka_guided_curvature(
+          current_curvature=curv,
+          anchor_curvature=anchor,
+          lka_desired_curvature=lka.desired_curvature,
+          d_dot=lka._d_dot_left,
+          v_ego=v_ego,
+          nudge_right=True,
+          max_inward_accel=lka.inward_accel_cap,
+          lka_peak_curvature=peak,
+          road_curvature=0.0,
+          d_err=lka.active_d_err,
+        )
+        peak = max(peak, guided)
+        target_curv = max(anchor, guided)
+      else:
+        if tick > 20 and lka.alert != LaneKeepAlert.EMERGENCY_DEPARTURE:
+          off_ticks += 1
+        target_curv = 0.0
+      was_active = lka.active
+      curv += (DT_CTRL / (0.10 + DT_CTRL)) * (target_curv - curv)
+      if lka.alert == LaneKeepAlert.EMERGENCY_DEPARTURE:
+        break
+
+    # Vehicle should arrest drift and hug the boundary continuously without bouncing across lane center (~0.84m)
+    self.assertLess(max_d_left, 0.20)
+    self.assertGreater(min_d_left, -0.25)
+    self.assertEqual(off_ticks, 0)
+    self.assertIn(LaneKeepAlert.KEEP_HANDS_ON_WHEEL, alerts_seen)
+    self.assertIn(LaneKeepAlert.KEEP_HANDS_ON_WHEEL_CHIME, alerts_seen)
+    self.assertIn(LaneKeepAlert.EMERGENCY_DEPARTURE, alerts_seen)
+
+  def test_closed_loop_outside_curve_line_ride_holds_curve_without_inside_wrong_way_pull(self):
+    lka = LaneKeepController()
+    v_ego = 25.0
+    road_curv = 0.0010  # gentle right bend (~0.625 m/s^2 lateral accel)
+    left_y = -1.04
+    rel_lat_vel = 0.15  # slow drift outward toward the outside left line (left_y += rel_lat_vel * dt)
+    curv = 0.0
+    anchor = 0.0
+    peak = 0.0
+    was_active = False
+    min_d_left = 99.0
+
+    for tick in range(500):
+      left_y += rel_lat_vel * DT_CTRL
+      rel_lat_vel += (road_curv - curv) * (v_ego * v_ego) * DT_CTRL
+      lka.update(
+        _model(left_y=left_y, right_y=left_y + 3.6, desired_curvature=road_curv),
+        v_ego=v_ego,
+        steering_angle_deg=-3.0,
+        steering_torque=0.0,
+        model_updated=(tick % 5 == 0),
+      )
+      d_left = -left_y - (lka.w_half + lka.camera_offset)
+      min_d_left = min(min_d_left, d_left)
+      if lka.active:
+        if not was_active:
+          anchor = curv
+          peak = curv
+        guided, anchor = compute_lka_guided_curvature(
+          current_curvature=curv,
+          anchor_curvature=anchor,
+          lka_desired_curvature=lka.desired_curvature,
+          d_dot=lka._d_dot_left,
+          v_ego=v_ego,
+          nudge_right=True,
+          max_inward_accel=lka.inward_accel_cap,
+          lka_peak_curvature=peak,
+          road_curvature=road_curv,
+          d_err=lka.active_d_err,
+        )
+        peak = max(peak, guided)
+        target_curv = max(anchor, guided)
+      else:
+        target_curv = 0.0
+      was_active = lka.active
+      curv += (DT_CTRL / (0.10 + DT_CTRL)) * (target_curv - curv)
+
+    # Should arrest outward curve drift and glide smoothly back toward the outside line without exiting the lane
+    self.assertGreater(min_d_left, -0.45)
+    self.assertGreater(d_left, -0.15)
+
+    # Inside-curve touch (left curve on left line) must never command outward (< 0) curvature
+    lka_in = LaneKeepController()
+    for tick in range(25):
+      lka_in.update(_model(left_y=-0.95, right_y=2.65, desired_curvature=-0.0025),
+                    v_ego=v_ego, steering_angle_deg=5.0, steering_torque=0.0, model_updated=(tick % 5 == 0))
+    self.assertGreater(lka_in.desired_curvature, 0.0)
+    guided_in, _ = compute_lka_guided_curvature(
+      current_curvature=0.0,
+      anchor_curvature=0.0,
+      lka_desired_curvature=lka_in.desired_curvature,
+      d_dot=0.0,
+      v_ego=v_ego,
+      nudge_right=True,
+      max_inward_accel=lka_in.inward_accel_cap,
+      lka_peak_curvature=0.0,
+      road_curvature=-0.0025,
+      d_err=lka_in.active_d_err,
+    )
+    self.assertGreaterEqual(guided_in, 0.0)
+
+  def test_three_zone_torque_adaptive_strength_and_curve_baseline_isolation(self):
+    def steady_response(opposing_trq: float, base_trq: float = 0.0, road_curv: float = 0.0):
+      lka = LaneKeepController()
+      if base_trq != 0.0:
+        for _ in range(50):
+          lka.update(_model(left_y=-1.4, right_y=2.2, desired_curvature=road_curv),
+                     v_ego=20.0, steering_angle_deg=-5.0, steering_torque=base_trq)
+      for _ in range(120):
+        lka.update(_model(left_y=-0.88, right_y=2.7, desired_curvature=road_curv),
+                   v_ego=20.0, steering_angle_deg=0.0, steering_torque=opposing_trq)
+      return lka.desired_curvature, lka.inward_accel_cap
+
+    curv_off, cap_off = steady_response(0.0)
+    curv_rest, cap_rest = steady_response(85.0)
+    curv_push, cap_push = steady_response(160.0)
+    _, cap_curve_hold = steady_response(-155.0, base_trq=-150.0, road_curv=0.003)
+
+    self.assertAlmostEqual(cap_off, LKA_HANDS_OFF_MAX_LAT_ACCEL, places=3)
+    self.assertAlmostEqual(cap_rest, LKA_MAX_INWARD_ACCEL_MPS2, places=3)
+    self.assertGreater(cap_push, cap_rest)
+    self.assertLessEqual(cap_push, LKA_PUSH_MAX_LAT_ACCEL + 1e-6)
+    self.assertLess(curv_off, curv_rest)
+    self.assertLess(curv_rest, curv_push)
+    # Curve-holding baseline must not be misread as Zone 3 opposing push
+    self.assertAlmostEqual(cap_curve_hold, LKA_HANDS_OFF_MAX_LAT_ACCEL, places=3)
+
+  def test_closing_speed_adaptive_onset_and_blindspot_escalation(self):
+    # 1. Fast closing speed (-0.50 m/s) ramps curvature noticeably faster over first 0.15s than slow creep (-0.08 m/s).
+    def ramp_after_150ms(closing_mps: float):
+      lka = LaneKeepController()
+      y = -1.10
+      lka.update(_model(left_y=y, right_y=2.5), v_ego=20.0, steering_angle_deg=0.0, steering_torque=0.0, model_updated=True)
+      for _ in range(6):
+        y += closing_mps * 0.05
+        for sub in range(5):
+          lka.update(_model(left_y=y, right_y=2.5), v_ego=20.0, steering_angle_deg=0.0,
+                     steering_torque=0.0, model_updated=(sub == 0))
+      # Trigger deep inside margin and observe initial ramp over 15 ticks (0.15s)
+      curvs = []
+      for tick in range(15):
+        lka.update(_model(left_y=-0.88, right_y=2.7), v_ego=20.0, steering_angle_deg=0.0,
+                   steering_torque=0.0, model_updated=(tick % 5 == 0))
+        curvs.append(lka.desired_curvature)
+      return curvs[5]
+
+    self.assertGreater(ramp_after_150ms(0.50), ramp_after_150ms(0.08) * 1.2)
+
+    # 2. Blind-spot escalation: left_blindspot keeps left line active even with left_blinker=True,
+    # lifts override ceiling 175 -> 245 CAN, and boosts strength to BSD_MAX_LAT_ACCEL.
+    lka_bsd = LaneKeepController()
+    for tick in range(60):
+      lka_bsd.update(
+        _model(left_y=-0.92, right_y=2.6),
+        v_ego=20.0,
+        steering_angle_deg=0.0,
+        steering_torque=210.0,
+        left_blinker=True,
+        left_blindspot=True,
+        model_updated=(tick % 5 == 0),
+      )
+    self.assertTrue(lka_bsd.active)
+    self.assertTrue(lka_bsd.bsd_escalation_active)
+    self.assertEqual(lka_bsd.left_line_state, 3)
+    self.assertAlmostEqual(lka_bsd.inward_accel_cap, BSD_MAX_LAT_ACCEL, places=4)
+
+    # Pushing past 245 CAN (255 CAN) cleanly overrides even with blind-spot protection active.
+    for _ in range(8):
+      lka_bsd.update(
+        _model(left_y=-0.92, right_y=2.6),
+        v_ego=20.0,
+        steering_angle_deg=0.0,
+        steering_torque=255.0,
+        left_blinker=True,
+        left_blindspot=True,
+      )
+    self.assertFalse(lka_bsd.active)
 
 
 if __name__ == "__main__":

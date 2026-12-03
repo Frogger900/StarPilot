@@ -32,6 +32,14 @@ _LKA_ANGLE_LIMITS = AngleSteeringLimits(
   ([0., 5., 15., 35.], [0.24, 0.18, 0.14, 0.09]),  # ~4.1 to 8.6 deg/s smooth LKA nudge onset
   ([0., 5., 15., 35.], [0.30, 0.22, 0.17, 0.11]),  # smooth unwind back to live wheel angle
 )
+_LKA_BSD_OVERRIDE_TORQUE_HIGH = 245
+_LKA_BSD_OVERRIDE_TORQUE_LOW = 150
+_LKA_BSD_CURVE_ABS_TORQUE_HIGH = 280.0
+_LKA_BSD_ANGLE_LIMITS = AngleSteeringLimits(
+  545,
+  ([0., 5., 15., 35.], [0.34, 0.26, 0.20, 0.12]),  # firmer blind-spot escalation within Panda limits
+  ([0., 5., 15., 35.], [0.40, 0.30, 0.24, 0.13]),
+)
 
 
 class CarController(CarControllerBase):
@@ -89,29 +97,36 @@ class CarController(CarControllerBase):
     self.p = CarControllerParams(CP)
     self.packer = CANPacker(DBC[CP.carFingerprint][Bus.pt])
 
-  def angle_active(self, CS, available, lka_nudge=False, apply_angle=None, coop_active=False):
+  def angle_active(self, CS, available, lka_nudge=False, apply_angle=None, coop_active=False, lka_bsd=False):
     if not available:
       self.angle_driver_override = False
       self.angle_override_frames = 0
       self.angle_handoff_active = False
       return False
     if lka_nudge:
-      high, low = (_LKA_OVERRIDE_TORQUE_HIGH, _LKA_OVERRIDE_TORQUE_LOW)
+      if lka_bsd:
+        high, low = (_LKA_BSD_OVERRIDE_TORQUE_HIGH, _LKA_BSD_OVERRIDE_TORQUE_LOW)
+        curve_abs_high = _LKA_BSD_CURVE_ABS_TORQUE_HIGH
+      else:
+        high, low = (_LKA_OVERRIDE_TORQUE_HIGH, _LKA_OVERRIDE_TORQUE_LOW)
+        curve_abs_high = _LKA_CURVE_ABS_TORQUE_HIGH
       reengage_max_rate = _LKA_REENGAGE_MAX_STEER_RATE
     elif coop_active:
       high, low = ((COOP_OVERRIDE_TORQUE_HIGH_SIBLING, COOP_OVERRIDE_TORQUE_LOW_SIBLING)
                    if self.CP.carFingerprint in FROGGER_ANGLE_SIBLINGS
                    else (COOP_OVERRIDE_TORQUE_HIGH_LEGACY, COOP_OVERRIDE_TORQUE_LOW_LEGACY))
+      curve_abs_high = 0.0
       reengage_max_rate = COOP_REENGAGE_MAX_STEER_RATE
     else:
       high, low = (150, 100) if self.CP.carFingerprint in (CAR.SUBARU_CROSSTREK_2025, CAR.SUBARU_IMPREZA_2025) else (200, 150)
+      curve_abs_high = 0.0
       reengage_max_rate = 2.0
     raw_torque = float(CS.out.steeringTorque)
     assist_base = self.lka_entry_torque if lka_nudge else 0.0
     if assist_base != 0.0 and raw_torque * assist_base > 0.0:
       rel_torque = abs(raw_torque - assist_base)
       # Enforce relative delta against entry curve-hold plus an absolute EPS ceiling.
-      torque = max(rel_torque, abs(raw_torque) - (_LKA_CURVE_ABS_TORQUE_HIGH - high))
+      torque = max(rel_torque, abs(raw_torque) - (curve_abs_high - high))
     else:
       torque = abs(raw_torque)
     if self.angle_driver_override:
@@ -367,9 +382,13 @@ class CarController(CarControllerBase):
                            gear_ok and
                            not lateral_off and
                            not CS.out.standstill and not CS.out.steerFaultTemporary and not CS.out.steerFaultPermanent)
+        is_lka_bsd = is_lka_nudge and (
+          (hud_control.leftLaneDepart and CS.out.leftBlindspot) or
+          (hud_control.rightLaneDepart and CS.out.rightBlindspot)
+        )
         coop_active = self.coop_enabled and not is_lka_mode
         angle_active = self.angle_active(CS, angle_available, lka_nudge=is_lka_nudge, apply_angle=angle_target,
-                                         coop_active=coop_active)
+                                         coop_active=coop_active, lka_bsd=is_lka_bsd)
         if self.CP.carFingerprint in FROGGER_ANGLE_SIBLINGS | {CAR.SUBARU_LEGACY_2025}:
           if angle_active and self.angle_was_active and abs(self.apply_angle_last - CS.out.steeringAngleDeg) > 5.0:
             self.eps_stall_count += 1
@@ -392,11 +411,12 @@ class CarController(CarControllerBase):
           self.ascent_angle_initialized = True
           angle_active = False
         if is_lka_nudge:
+          lka_limits = _LKA_BSD_ANGLE_LIMITS if is_lka_bsd else _LKA_ANGLE_LIMITS
           raw_angle = apply_std_steer_angle_limits(angle_target, self.apply_angle_last,
                                                    CS.out.vEgoRaw, CS.out.steeringAngleDeg, angle_active,
-                                                   _LKA_ANGLE_LIMITS)
+                                                   lka_limits)
           if angle_active:
-            self.lka_rate_ramp = min(1.0, self.lka_rate_ramp + 0.05)
+            self.lka_rate_ramp = min(1.0, self.lka_rate_ramp + (0.08 if is_lka_bsd else 0.05))
             apply_angle = self.apply_angle_last + self.lka_rate_ramp * (raw_angle - self.apply_angle_last)
           else:
             self.lka_rate_ramp = 0.0
@@ -549,7 +569,11 @@ class CarController(CarControllerBase):
               right_depart = False
             else:
               steer_gate = abs(CS.out.steeringAngleDeg) >= 20.0 if lka_mode else False
-              blinker_gate = lka_mode and (CS.out.leftBlinker or CS.out.rightBlinker)
+              bsd_blinker_override = (
+                (CS.out.leftBlinker and CS.out.leftBlindspot and bool(hud_control.leftLaneDepart)) or
+                (CS.out.rightBlinker and CS.out.rightBlindspot and bool(hud_control.rightLaneDepart))
+              )
+              blinker_gate = lka_mode and (CS.out.leftBlinker or CS.out.rightBlinker) and not bsd_blinker_override
               if blinker_gate:
                 self.left_depart_latched = False
                 self.right_depart_latched = False
@@ -560,8 +584,8 @@ class CarController(CarControllerBase):
               else:
                 raw_left_depart = bool(hud_control.leftLaneDepart)
                 raw_right_depart = bool(hud_control.rightLaneDepart)
-                left_depart = (raw_left_depart or self.left_depart_latched) and not CS.out.leftBlinker
-                right_depart = (raw_right_depart or self.right_depart_latched) and not CS.out.rightBlinker
+                left_depart = (raw_left_depart or self.left_depart_latched) and (not CS.out.leftBlinker or bool(CS.out.leftBlindspot))
+                right_depart = (raw_right_depart or self.right_depart_latched) and (not CS.out.rightBlinker or bool(CS.out.rightBlindspot))
                 self.left_depart_latched = raw_left_depart
                 self.right_depart_latched = raw_right_depart
 
