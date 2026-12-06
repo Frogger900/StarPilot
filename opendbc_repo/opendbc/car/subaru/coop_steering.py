@@ -12,6 +12,9 @@ COOP_RESUME_RAMP_ACCEL_DEG_S2 = 22.0
 COOP_RESUME_MAX_RATE_BP = (5.0, 15.0, 25.0, 35.0)
 COOP_RESUME_MAX_RATE_V = (25.0, 12.0, 6.5, 4.5)
 COOP_RESUME_DONE_ERR_DEG = 0.25
+COOP_MODEL_ASSIST_MAX_LEAD_DEG = 1.0
+COOP_MODEL_ASSIST_MAX_RATE_BP = (5.0, 15.0, 25.0, 35.0)
+COOP_MODEL_ASSIST_MAX_RATE_V = (25.0, 18.0, 12.0, 8.0)
 
 COOP_OVERRIDE_TORQUE_HIGH_LEGACY = 320.0
 COOP_OVERRIDE_TORQUE_LOW_LEGACY = 200.0
@@ -47,12 +50,14 @@ class SubaruCoopSteeringController:
     self.coop_active = False
     self.blending_back = False
     self.resume_rate_deg_s = 0.0
+    self.model_assist_sign = 0.0
     self.was_active = False
 
   def reset(self) -> None:
     self.coop_active = False
     self.blending_back = False
     self.resume_rate_deg_s = 0.0
+    self.model_assist_sign = 0.0
     self.was_active = False
 
   def update(
@@ -95,17 +100,34 @@ class SubaruCoopSteeringController:
       else:
         follow_target = apply_angle_last
 
-      # Never hold back the model if it already commands further in the driver's push direction.
-      target = max(model_angle, follow_target) if sign > 0.0 else min(model_angle, follow_target)
+      # If the model commands further in the driver's push direction, allow smooth cooperative assist
+      # bounded in both slew rate and lead ahead of meas_angle so crossing the deadzone at low speeds
+      # can never jump straight to a distant model_angle and excite steering-wheel shaking.
+      if sign * (model_angle - follow_target) > 0.0:
+        if self.model_assist_sign != sign:
+          self.resume_rate_deg_s = 0.0
+          self.model_assist_sign = sign
+        max_assist_rate = float(np.interp(float(v_ego), COOP_MODEL_ASSIST_MAX_RATE_BP, COOP_MODEL_ASSIST_MAX_RATE_V))
+        self.resume_rate_deg_s = min(max_assist_rate, self.resume_rate_deg_s + COOP_RESUME_RAMP_ACCEL_DEG_S2 * DT_LAT_CTRL)
+        max_model_step = self.resume_rate_deg_s * DT_LAT_CTRL
+        model_stepped = float(np.clip(model_angle, apply_angle_last - max_model_step, apply_angle_last + max_model_step))
+        lead_bound = meas_angle + sign * COOP_MODEL_ASSIST_MAX_LEAD_DEG
+        model_target = min(model_stepped, lead_bound) if sign > 0.0 else max(model_stepped, lead_bound)
+        target = max(model_target, follow_target) if sign > 0.0 else min(model_target, follow_target)
+      else:
+        self.resume_rate_deg_s = 0.0
+        self.model_assist_sign = 0.0
+        target = follow_target
+
       target = float(np.clip(target, -max_angle, max_angle))
       self.coop_active = True
       self.blending_back = False
-      self.resume_rate_deg_s = 0.0
       self.was_active = True
       return target
 
     if self.coop_active or not self.was_active:
       self.coop_active = False
+      self.model_assist_sign = 0.0
       if abs(model_angle - apply_angle_last) > COOP_RESUME_DONE_ERR_DEG:
         self.blending_back = True
         self.resume_rate_deg_s = 0.0
@@ -116,10 +138,13 @@ class SubaruCoopSteeringController:
       max_step = self.resume_rate_deg_s * DT_LAT_CTRL
       target = float(np.clip(model_angle, apply_angle_last - max_step, apply_angle_last + max_step))
       target = float(np.clip(target, -max_angle, max_angle))
+      self.model_assist_sign = 1.0 if model_angle > apply_angle_last else (-1.0 if model_angle < apply_angle_last else 0.0)
       if abs(model_angle - target) <= COOP_RESUME_DONE_ERR_DEG:
         self.blending_back = False
         self.resume_rate_deg_s = 0.0
+        self.model_assist_sign = 0.0
     else:
+      self.model_assist_sign = 0.0
       target = float(np.clip(model_angle, -max_angle, max_angle))
 
     self.was_active = True
