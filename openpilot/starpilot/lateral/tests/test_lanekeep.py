@@ -6,6 +6,7 @@ from openpilot.selfdrive.controls.lib.lanekeep import (
   BSD_MAX_LAT_ACCEL,
   DT_CTRL,
   LKA_HANDS_OFF_MAX_LAT_ACCEL,
+  LKA_MAX_DELTA_CURV_ZONES,
   LKA_MAX_INWARD_ACCEL_MPS2,
   LKA_OUTSIDE_CURVE_MAX_LAT_ACCEL,
   LKA_PUSH_MAX_LAT_ACCEL,
@@ -16,18 +17,21 @@ from openpilot.selfdrive.controls.lib.lanekeep import (
 )
 
 
-def _line(y0: float):
+def _line(y0: float, road_curvature: float = 0.0):
   xs = [0.0, 10.0, 20.0, 30.0]
-  ys = [y0] * 4
+  ys = [y0 + 0.5 * road_curvature * x * x for x in xs]
   return SimpleNamespace(x=xs, y=ys)
 
 
 def _model(left_y: float = -1.8, right_y: float = 1.8, left_prob: float = 0.9, right_prob: float = 0.9,
-           desired_curvature: float = 0.0):
+           desired_curvature: float = 0.0, road_curvature: float | None = None,
+           left_std: float = 0.05, right_std: float = 0.05):
+  curv = desired_curvature if road_curvature is None else road_curvature
   return SimpleNamespace(
     laneLineProbs=[0.0, left_prob, right_prob, 0.0],
-    laneLines=[_line(-3.6), _line(left_y), _line(right_y), _line(3.6)],
-    roadEdges=[_line(-3.0), _line(3.0)],
+    laneLineStds=[0.1, left_std, right_std, 0.1],
+    laneLines=[_line(-3.6, curv), _line(left_y, curv), _line(right_y, curv), _line(3.6, curv)],
+    roadEdges=[_line(-3.0, curv), _line(3.0, curv)],
     roadEdgeStds=[0.2, 0.2],
     action=SimpleNamespace(desiredCurvature=desired_curvature),
   )
@@ -43,15 +47,15 @@ class TestLaneKeepController(unittest.TestCase):
     self.assertEqual(lka.right_line_state, 1)
     self.assertEqual(lka.desired_curvature, 0.0)
 
-    # Drift right next to left painted line (d_left = -left_y - 0.96 < 0.07): triggers amber left nudge (>0 curvature right).
-    lka.update(_model(left_y=-0.99, right_y=2.6), v_ego=13.4, steering_angle_deg=0.0, steering_torque=0.0)
+    # Drift across left painted line (d_left = -0.04 < 0.02 - 0.04): triggers amber left nudge (>0 curvature right).
+    lka.update(_model(left_y=-0.92, right_y=2.6), v_ego=13.4, steering_angle_deg=0.0, steering_torque=0.0)
     self.assertTrue(lka.active)
     self.assertEqual(lka.left_line_state, 3)
     self.assertGreater(lka.desired_curvature, 0.0)
     self.assertTrue(math.isfinite(lka.desired_curvature))
 
     # MADS/ACC active centering takes priority and resets LKA.
-    lka.update(_model(left_y=-0.99, right_y=2.6), v_ego=13.4, steering_angle_deg=0.0, steering_torque=0.0, lat_active=True)
+    lka.update(_model(left_y=-0.92, right_y=2.6), v_ego=13.4, steering_angle_deg=0.0, steering_torque=0.0, lat_active=True)
     self.assertFalse(lka.active)
     self.assertEqual(lka.left_line_state, 0)
     self.assertEqual(lka.desired_curvature, 0.0)
@@ -98,37 +102,39 @@ class TestLaneKeepController(unittest.TestCase):
     self.assertEqual(lka.left_line_state, 1)
 
   def test_line_offset_shifts_trigger_boundary(self):
-    # At left_y=-1.04 (d_left = 0.08m >= 0.07m): default offset 0 stays standby; +2 in (+0.0508m) triggers early.
+    # At left_y=-1.01 (d_left = 0.05m >= 0.02m): default offset 0 stays standby; +3 in (+0.0762m -> 0.0962m) triggers early.
     lka = LaneKeepController()
-    lka.update(_model(left_y=-1.04, right_y=2.6), v_ego=18.0, steering_angle_deg=0.0, steering_torque=0.0, line_offset_in=0.0)
+    for _ in range(10):
+      lka.update(_model(left_y=-1.01, right_y=2.6), v_ego=18.0, steering_angle_deg=0.0, steering_torque=0.0, line_offset_in=0.0)
     self.assertFalse(lka.active)
     self.assertEqual(lka.left_line_state, 1)
 
-    lka.update(_model(left_y=-1.04, right_y=2.6), v_ego=18.0, steering_angle_deg=0.0, steering_torque=0.0, line_offset_in=2.0)
+    lka.update(_model(left_y=-1.01, right_y=2.6), v_ego=18.0, steering_angle_deg=0.0, steering_torque=0.0, line_offset_in=3.0)
     self.assertTrue(lka.active)
     self.assertEqual(lka.left_line_state, 3)
 
-    # At left_y=-0.99 (d_left = 0.03m < 0.07m): default offset triggers; -3 in (-0.0762m) delays assist.
+    # At left_y=-0.92 (d_left = -0.04m < 0.02m): default offset triggers; -3 in (-0.0762m -> -0.0562m) delays assist.
     lka_neg = LaneKeepController()
-    lka_neg.update(_model(left_y=-0.99, right_y=2.6), v_ego=18.0, steering_angle_deg=0.0, steering_torque=0.0, line_offset_in=-3.0)
+    for _ in range(10):
+      lka_neg.update(_model(left_y=-0.92, right_y=2.6), v_ego=18.0, steering_angle_deg=0.0, steering_torque=0.0, line_offset_in=-3.0)
     self.assertFalse(lka_neg.active)
     self.assertEqual(lka_neg.left_line_state, 1)
 
-    lka_neg.update(_model(left_y=-0.99, right_y=2.6), v_ego=18.0, steering_angle_deg=0.0, steering_torque=0.0, line_offset_in=0.0)
+    lka_neg.update(_model(left_y=-0.92, right_y=2.6), v_ego=18.0, steering_angle_deg=0.0, steering_torque=0.0, line_offset_in=0.0)
     self.assertTrue(lka_neg.active)
     self.assertEqual(lka_neg.left_line_state, 3)
 
   def test_inward_driver_torque_releases_immediately(self):
     lka = LaneKeepController()
     for _ in range(5):
-      lka.update(_model(left_y=-0.99, right_y=2.6), v_ego=18.0, steering_angle_deg=0.0, steering_torque=0.0)
+      lka.update(_model(left_y=-0.92, right_y=2.6), v_ego=18.0, steering_angle_deg=0.0, steering_torque=0.0)
     self.assertTrue(lka.active)
     self.assertEqual(lka.left_line_state, 3)
     self.assertGreater(lka.desired_curvature, 0.0)
 
     # Driver steers right (negative CAN torque, inward away from left line) above 65 CAN units for 50 ms.
     for _ in range(5):
-      lka.update(_model(left_y=-0.99, right_y=2.6), v_ego=18.0, steering_angle_deg=0.0, steering_torque=-70.0)
+      lka.update(_model(left_y=-0.92, right_y=2.6), v_ego=18.0, steering_angle_deg=0.0, steering_torque=-70.0)
     self.assertFalse(lka.active)
     self.assertEqual(lka.desired_curvature, 0.0)
     # Amber line visual hold remains active without holding actuator torque.
@@ -136,20 +142,20 @@ class TestLaneKeepController(unittest.TestCase):
 
     # Releasing inward torque holds brief 0.35s anti-chatter cooldown (34 ticks), then resumes on tick 35.
     for _ in range(34):
-      lka.update(_model(left_y=-0.99, right_y=2.6), v_ego=18.0, steering_angle_deg=0.0, steering_torque=0.0)
+      lka.update(_model(left_y=-0.92, right_y=2.6), v_ego=18.0, steering_angle_deg=0.0, steering_torque=0.0)
       self.assertFalse(lka.active)
-    lka.update(_model(left_y=-0.99, right_y=2.6), v_ego=18.0, steering_angle_deg=0.0, steering_torque=0.0)
+    lka.update(_model(left_y=-0.92, right_y=2.6), v_ego=18.0, steering_angle_deg=0.0, steering_torque=0.0)
     self.assertTrue(lka.active)
     self.assertGreater(lka.desired_curvature, 0.0)
 
     # Opposing outward torque <= 175 does not override; > 175 triggers cooldown override.
     for _ in range(6):
-      lka.update(_model(left_y=-0.99, right_y=2.6), v_ego=18.0, steering_angle_deg=0.0, steering_torque=150.0)
+      lka.update(_model(left_y=-0.92, right_y=2.6), v_ego=18.0, steering_angle_deg=0.0, steering_torque=150.0)
     self.assertTrue(lka.active)
     for _ in range(6):
-      lka.update(_model(left_y=-0.99, right_y=2.6), v_ego=18.0, steering_angle_deg=0.0, steering_torque=180.0)
+      lka.update(_model(left_y=-0.92, right_y=2.6), v_ego=18.0, steering_angle_deg=0.0, steering_torque=180.0)
     self.assertFalse(lka.active)
-    lka.update(_model(left_y=-0.99, right_y=2.6), v_ego=18.0, steering_angle_deg=0.0, steering_torque=0.0)
+    lka.update(_model(left_y=-0.92, right_y=2.6), v_ego=18.0, steering_angle_deg=0.0, steering_torque=0.0)
     self.assertFalse(lka.active)  # Latched 1.20s cooldown holds after outward override
 
   def test_curve_holding_allows_outside_line_nudge_and_releases_on_extra_inward_torque(self):
@@ -162,7 +168,7 @@ class TestLaneKeepController(unittest.TestCase):
 
     # Crossing left line while still holding ~-180 CAN torque engages outside-line assist instead of locking out.
     for _ in range(5):
-      lka.update(_model(left_y=-0.99, right_y=2.6, desired_curvature=0.0045),
+      lka.update(_model(left_y=-0.92, right_y=2.6, desired_curvature=0.0045),
                  v_ego=18.5, steering_angle_deg=-10.5, steering_torque=-180.0)
     self.assertTrue(lka.active)
     self.assertGreater(lka.desired_curvature, 0.0)
@@ -170,7 +176,7 @@ class TestLaneKeepController(unittest.TestCase):
 
     # Adding >55 CAN torque further inward on top of the held curve baseline releases immediately.
     for _ in range(5):
-      lka.update(_model(left_y=-0.99, right_y=2.6, desired_curvature=0.0045),
+      lka.update(_model(left_y=-0.92, right_y=2.6, desired_curvature=0.0045),
                  v_ego=18.5, steering_angle_deg=-11.0, steering_torque=-240.0)
     self.assertFalse(lka.active)
     self.assertEqual(lka.desired_curvature, 0.0)
@@ -181,28 +187,28 @@ class TestLaneKeepController(unittest.TestCase):
       lka_right.update(_model(left_y=-2.2, right_y=1.4, desired_curvature=-0.0035),
                        v_ego=16.0, steering_angle_deg=10.0, steering_torque=150.0)
     for _ in range(5):
-      lka_right.update(_model(left_y=-2.6, right_y=0.91, desired_curvature=-0.0035),
+      lka_right.update(_model(left_y=-2.6, right_y=0.84, desired_curvature=-0.0035),
                        v_ego=16.0, steering_angle_deg=10.5, steering_torque=165.0)
     self.assertTrue(lka_right.active)
     self.assertLess(lka_right.desired_curvature, 0.0)
 
   def test_mild_inside_apex_buffer(self):
-    # Gentle bend (curv 0.0012 < 0.002) keeps normal +0.07m margin and catches at d_right=+0.05m (right_y=0.93).
+    # Gentle bend (curv 0.0010 < 0.0015) keeps normal +0.02m margin and catches at d_right=-0.04m (right_y=0.84).
     lka_gentle = LaneKeepController()
     for _ in range(3):
-      lka_gentle.update(_model(left_y=-2.6, right_y=0.93, desired_curvature=0.0012),
+      lka_gentle.update(_model(left_y=-2.6, right_y=0.84, desired_curvature=0.0010),
                         v_ego=18.0, steering_angle_deg=-3.0, steering_torque=0.0)
     self.assertTrue(lka_gentle.active)
 
-    # Real curve (curv 0.003 > 0.002) gives 0.06m apex allowance (+0.07 -> +0.01):
-    # stays quiet at d_right=+0.03m (right_y=0.91), triggers cleanly once at d_right=0.00m (right_y=0.88).
+    # Real curve (curv 0.003 > 0.0015) gives 0.08m apex allowance (+0.02 -> -0.06):
+    # stays quiet at d_right=-0.03m (right_y=0.85), triggers cleanly once at d_right=-0.11m (right_y=0.77).
     lka_curve = LaneKeepController()
-    for _ in range(3):
-      lka_curve.update(_model(left_y=-2.6, right_y=0.91, desired_curvature=0.003),
+    for _ in range(8):
+      lka_curve.update(_model(left_y=-2.6, right_y=0.85, desired_curvature=0.003),
                        v_ego=18.0, steering_angle_deg=-8.0, steering_torque=0.0)
     self.assertFalse(lka_curve.active)
     for _ in range(3):
-      lka_curve.update(_model(left_y=-2.6, right_y=0.88, desired_curvature=0.003),
+      lka_curve.update(_model(left_y=-2.6, right_y=0.77, desired_curvature=0.003),
                        v_ego=18.0, steering_angle_deg=-8.0, steering_torque=0.0)
     self.assertTrue(lka_curve.active)
 
@@ -233,7 +239,7 @@ class TestLaneKeepController(unittest.TestCase):
 
   def test_hands_off_escalation_5s_10s_15s_and_reset(self):
     lka = LaneKeepController()
-    drifting = _model(left_y=-0.99, right_y=2.6)
+    drifting = _model(left_y=-0.92, right_y=2.6)
 
     # 0..4.99s: active nudging without warning
     for _ in range(499):
@@ -279,8 +285,8 @@ class TestLaneKeepController(unittest.TestCase):
     self.assertFalse(lka.active)
     self.assertEqual(lka.right_line_state, 1)
 
-    # Real drift inside standard margin (d_r = +0.05m < 0.07m) still triggers immediately.
-    lka.update(_model(left_y=-1.40, right_y=0.93), v_ego=18.0, steering_angle_deg=0.0, steering_torque=0.0, model_updated=True)
+    # Real crossing past standard margin (d_r = -0.05m < 0.02m, 2.83m lane) still triggers immediately.
+    lka.update(_model(left_y=-2.0, right_y=0.83), v_ego=18.0, steering_angle_deg=0.0, steering_torque=0.0, model_updated=True)
     self.assertTrue(lka.active)
     self.assertEqual(lka.right_line_state, 3)
 
@@ -325,33 +331,33 @@ class TestLaneKeepController(unittest.TestCase):
     self.assertEqual(lka.right_line_state, 1)
 
     # Crossing >= 20 deg hides standby lines and blocks triggers.
-    lka.update(_model(left_y=-0.99, right_y=2.6), v_ego=18.0, steering_angle_deg=20.0, steering_torque=0.0)
+    lka.update(_model(left_y=-0.92, right_y=2.6), v_ego=18.0, steering_angle_deg=20.0, steering_torque=0.0)
     self.assertFalse(lka.active)
     self.assertEqual(lka.left_line_state, 0)
     self.assertEqual(lka.right_line_state, 0)
 
     # Unwinding back to 0 deg holds cornering suppression for 1.5s before re-arming.
     for _ in range(149):
-      lka.update(_model(left_y=-0.99, right_y=2.6), v_ego=18.0, steering_angle_deg=0.0, steering_torque=0.0)
+      lka.update(_model(left_y=-0.92, right_y=2.6), v_ego=18.0, steering_angle_deg=0.0, steering_torque=0.0)
       self.assertFalse(lka.active)
       self.assertEqual(lka.left_line_state, 0)
-    lka.update(_model(left_y=-0.99, right_y=2.6), v_ego=18.0, steering_angle_deg=0.0, steering_torque=0.0)
+    lka.update(_model(left_y=-0.92, right_y=2.6), v_ego=18.0, steering_angle_deg=0.0, steering_torque=0.0)
     self.assertTrue(lka.active)
     self.assertEqual(lka.left_line_state, 3)
 
   def test_receding_entry_guard_blocks_post_turn_unwind_trigger(self):
     lka = LaneKeepController()
     # Pinched near the right line during a suppressed turn, then unwinding cooldown expires while already moving back
-    # toward lane center (d_right < 0.07m but d_dot_right >= +0.06 m/s): must not start a fresh post-turn episode.
+    # toward lane center (d_right < 0.02m but d_dot_right >= +0.06 m/s): must not start a fresh post-turn episode.
     for tick in range(150):
       ang = -25.0 if tick == 0 else 0.0
       lka.update(_model(left_y=-2.2, right_y=0.72), v_ego=17.5, steering_angle_deg=ang,
                  steering_torque=0.0, model_updated=(tick % 5 == 0))
     self.assertFalse(lka.active)
 
-    # Cornering cooldown clears on the next tick while d_right is still < 0.07m (right_y=0.92 -> d_right=0.04m)
-    # and the car is receding rapidly back into the lane (+0.04m per 50ms vision step = +0.80 m/s raw).
-    for tick in range(1, 15):
+    # Cornering cooldown clears on the next tick while d_right is still < 0.02m (right_y=0.73..0.88)
+    # and the car is receding rapidly back into the lane (+0.28 m/s).
+    for tick in range(1, 13):
       y_r = 0.72 + tick * 0.014
       for sub in range(5):
         lka.update(_model(left_y=-2.2, right_y=y_r), v_ego=17.5, steering_angle_deg=0.0,
@@ -359,9 +365,9 @@ class TestLaneKeepController(unittest.TestCase):
         self.assertFalse(lka.active)
         self.assertEqual(lka.right_line_state, 1)
 
-    # Once lateral drift settles (d_dot_right ~ 0) while still within d_thresh (right_y=0.92 -> d_right=0.04m), triggers normally.
-    for tick in range(40):
-      lka.update(_model(left_y=-2.2, right_y=0.92), v_ego=17.5, steering_angle_deg=0.0,
+    # Once lateral drift settles (d_dot_right ~ 0) while still within d_thresh (right_y=0.89 -> d_right=+0.01m), triggers normally.
+    for tick in range(80):
+      lka.update(_model(left_y=-2.2, right_y=0.89), v_ego=17.5, steering_angle_deg=0.0,
                  steering_torque=0.0, model_updated=(tick % 5 == 0))
     self.assertTrue(lka.active)
     self.assertEqual(lka.right_line_state, 3)
@@ -374,7 +380,7 @@ class TestLaneKeepController(unittest.TestCase):
     entry_anchor = -0.0002
     cur_c = entry_anchor
     anchor = entry_anchor
-    lka_c = -0.0005
+    lka_c = -0.00045
     for _ in range(100):
       guided, anchor = compute_lka_guided_curvature(
         current_curvature=cur_c,
@@ -426,7 +432,7 @@ class TestLaneKeepController(unittest.TestCase):
 
   def test_driver_steering_resets_30s_window_before_warning(self):
     lka = LaneKeepController()
-    drifting = _model(left_y=-0.99, right_y=2.6)
+    drifting = _model(left_y=-0.92, right_y=2.6)
     centered = _model(left_y=-1.8, right_y=1.8)
 
     # Accumulate 3.5s of active nudging (< 5.0s warning threshold): no alert yet.
@@ -449,7 +455,7 @@ class TestLaneKeepController(unittest.TestCase):
     # Brief 65 CAN EPS-inertia inward spike (0.06s) during active right-line nudge must NOT clear hands-off tracking
     # (accumulates ~5.0s + 0.37s pause = ~5.4s, well before a 2.5s + 5.0s = 7.5s post-reset warning).
     lka_inertia = LaneKeepController()
-    drifting_right = _model(left_y=-2.6, right_y=0.90)
+    drifting_right = _model(left_y=-2.6, right_y=0.83)
     for tick in range(560):
       tq = 65.0 if 250 <= tick < 256 else 0.0
       lka_inertia.update(drifting_right, v_ego=18.0, steering_angle_deg=0.0, steering_torque=tq)
@@ -642,7 +648,7 @@ class TestLaneKeepController(unittest.TestCase):
   def test_closed_loop_hands_off_line_ride_no_bounce_and_escalates_5s_10s_15s(self):
     lka = LaneKeepController()
     v_ego = 25.0  # ~56 mph
-    left_y = -1.04
+    left_y = -0.99
     curv = 0.0
     anchor = 0.0
     peak = 0.0
@@ -689,7 +695,7 @@ class TestLaneKeepController(unittest.TestCase):
         peak = max(peak, guided)
         target_curv = max(anchor, guided)
       else:
-        if tick > 20 and lka.alert != LaneKeepAlert.EMERGENCY_DEPARTURE:
+        if tick > 25 and lka.alert != LaneKeepAlert.EMERGENCY_DEPARTURE:
           off_ticks += 1
         target_curv = 0.0
       was_active = lka.active
@@ -716,6 +722,7 @@ class TestLaneKeepController(unittest.TestCase):
     peak = 0.0
     was_active = False
     min_d_left = 99.0
+    recovered_d = -99.0
 
     for tick in range(500):
       left_y += rel_lat_vel * DT_CTRL
@@ -729,6 +736,8 @@ class TestLaneKeepController(unittest.TestCase):
       )
       d_left = -left_y - (lka.w_half + lka.camera_offset)
       min_d_left = min(min_d_left, d_left)
+      if tick >= 200:
+        recovered_d = max(recovered_d, d_left)
       if lka.active:
         if not was_active:
           anchor = curv
@@ -742,7 +751,7 @@ class TestLaneKeepController(unittest.TestCase):
           nudge_right=True,
           max_inward_accel=lka.inward_accel_cap,
           lka_peak_curvature=peak,
-          road_curvature=road_curv,
+          road_curvature=lka.road_curvature,
           d_err=lka.active_d_err,
         )
         peak = max(peak, guided)
@@ -754,12 +763,13 @@ class TestLaneKeepController(unittest.TestCase):
 
     # Should arrest outward curve drift and glide smoothly back toward the outside line without exiting the lane
     self.assertGreater(min_d_left, -0.45)
-    self.assertGreater(d_left, -0.15)
+    self.assertGreater(recovered_d, -0.05)
+    self.assertGreater(d_left, -0.30)
 
-    # Inside-curve touch (left curve on left line) must never command outward (< 0) curvature
+    # Inside-curve touch (left curve on left line, past -0.06m apex margin at d_left=-0.08m) must never command outward (< 0) curvature
     lka_in = LaneKeepController()
     for tick in range(25):
-      lka_in.update(_model(left_y=-0.95, right_y=2.65, desired_curvature=-0.0025),
+      lka_in.update(_model(left_y=-0.88, right_y=2.72, desired_curvature=-0.0025),
                     v_ego=v_ego, steering_angle_deg=5.0, steering_torque=0.0, model_updated=(tick % 5 == 0))
     self.assertGreater(lka_in.desired_curvature, 0.0)
     guided_in, _ = compute_lka_guided_curvature(
@@ -852,6 +862,166 @@ class TestLaneKeepController(unittest.TestCase):
         left_blindspot=True,
       )
     self.assertFalse(lka_bsd.active)
+
+  def test_early_interior_margin_single_frame_glitch_high_std_and_pinch_suppressed(self):
+    # 1. d = +0.05m (inside 0.02m trigger margin) stays quiet indefinitely.
+    lka_mid = LaneKeepController()
+    for tick in range(25):
+      lka_mid.update(_model(left_y=-1.01, right_y=2.6), v_ego=18.0, steering_angle_deg=0.0,
+                     steering_torque=0.0, model_updated=(tick % 5 == 0))
+    self.assertFalse(lka_mid.active)
+
+    # 2. Single 50ms vision glitch at d = +0.01m (< 0.02m, >= -0.02m) does not fire, while >= 0.06s confirms.
+    lka_deb = LaneKeepController()
+    for _ in range(5):
+      lka_deb.update(_model(left_y=-0.97, right_y=2.6), v_ego=18.0, steering_angle_deg=0.0, steering_torque=0.0)
+    self.assertFalse(lka_deb.active)
+    lka_deb.update(_model(left_y=-0.97, right_y=2.6), v_ego=18.0, steering_angle_deg=0.0, steering_torque=0.0)
+    self.assertTrue(lka_deb.active)
+
+    # 3. High lane-line std (> 0.16m) stays suppressed even past the margin.
+    lka_std = LaneKeepController()
+    for _ in range(10):
+      lka_std.update(_model(left_y=-0.92, right_y=2.6, left_std=0.22),
+                     v_ego=18.0, steering_angle_deg=0.0, steering_torque=0.0)
+    self.assertFalse(lka_std.active)
+
+    # 4. Hallucinated narrow pinch (< 2.45m width, 55s07-style 2.24m) suppresses triggers at d = +0.01m.
+    lka_pinch = LaneKeepController()
+    for _ in range(10):
+      lka_pinch.update(_model(left_y=-0.97, right_y=1.27), v_ego=15.0, steering_angle_deg=0.0, steering_torque=0.0)
+    self.assertFalse(lka_pinch.active)
+
+  def test_straight_road_desired_curvature_never_triggers_curve_rail_or_anchor_snap(self):
+    # 55s07 regression: straight lane lines with large E2E desiredCurvature produce zero geometric road_curvature.
+    lka = LaneKeepController()
+    lka.update(_model(left_y=-0.92, right_y=2.6, desired_curvature=0.0020, road_curvature=0.0),
+               v_ego=15.0, steering_angle_deg=7.0, steering_torque=40.0, model_updated=True)
+    self.assertAlmostEqual(lka.road_curvature, 0.0, places=9)
+    self.assertTrue(lka.active)
+
+    # Negative anchor_in (-0.00107) with straight lane lines produces zero upward rail snap.
+    guided_straight, _ = compute_lka_guided_curvature(
+      current_curvature=-0.00107,
+      anchor_curvature=-0.00107,
+      lka_desired_curvature=0.0004,
+      d_dot=0.0,
+      v_ego=15.0,
+      nudge_right=True,
+      road_curvature=lka.road_curvature,
+      d_err=0.05,
+    )
+    self.assertAlmostEqual(guided_straight, -0.00107 + 0.0004, places=7)
+
+    # Even on a real bend (road_curvature=+0.0006), tiny d_err=0.01 blends smoothly from anchor_in instead of snapping > 0.
+    guided_bend, _ = compute_lka_guided_curvature(
+      current_curvature=-0.00107,
+      anchor_curvature=-0.00107,
+      lka_desired_curvature=0.0002,
+      d_dot=0.0,
+      v_ego=15.0,
+      nudge_right=True,
+      road_curvature=0.0006,
+      d_err=0.01,
+    )
+    self.assertLess(guided_bend, -0.0004)
+
+  def test_inside_apex_active_curve_steering_suppressed_and_no_wrong_way_unwind_outside_line(self):
+    # 54s11 regression: sharp right bend (poly road_curvature = +0.004) while actively steering right (-100 CAN)
+    # suppresses non-BSD inside-apex right triggers, while occupied right_blindspot keeps protection active.
+    lka = LaneKeepController()
+    for tick in range(15):
+      lka.update(_model(left_y=-2.6, right_y=0.80, desired_curvature=0.004),
+                 v_ego=17.0, steering_angle_deg=-3.0, steering_torque=-100.0, model_updated=(tick % 5 == 0))
+    self.assertFalse(lka.active)
+
+    lka_bsd = LaneKeepController()
+    for tick in range(10):
+      lka_bsd.update(_model(left_y=-2.6, right_y=0.80, desired_curvature=0.004),
+                     v_ego=17.0, steering_angle_deg=-3.0, steering_torque=-100.0,
+                     right_blindspot=True, model_updated=(tick % 5 == 0))
+    self.assertTrue(lka_bsd.active)
+
+    # 53s30 regression: while still > 2cm outside line and not strongly receding (d_err=0.06, d_dot=0.02),
+    # compute_lka_guided_curvature must never pull back outward toward the painted line.
+    cur_c = 0.0012
+    guided, _ = compute_lka_guided_curvature(
+      current_curvature=cur_c,
+      anchor_curvature=0.0,
+      lka_desired_curvature=0.0003,
+      d_dot=0.02,
+      v_ego=25.0,
+      nudge_right=True,
+      lka_peak_curvature=0.0012,
+      d_err=0.06,
+    )
+    self.assertGreaterEqual(guided, cur_c)
+
+  def test_low_speed_curvature_cap_and_18mph_closed_loop_line_ride(self):
+    # At 18 mph (8.05 m/s), 1/v^2 delta-curvature cap keeps wheel deflection bounded instead of yanking hard.
+    v_ego = 8.05
+    v2 = v_ego * v_ego
+    lka_cap = LaneKeepController()
+    for tick in range(40):
+      lka_cap.update(_model(left_y=-0.92, right_y=2.6), v_ego=v_ego, steering_angle_deg=0.0,
+                     steering_torque=0.0, min_activation_speed_mph=15.0, model_updated=(tick % 5 == 0))
+    self.assertTrue(lka_cap.active)
+    self.assertLessEqual(lka_cap.inward_accel_cap, LKA_MAX_DELTA_CURV_ZONES[0] * v2 + 1e-6)
+    self.assertLessEqual(abs(lka_cap.desired_curvature), LKA_MAX_DELTA_CURV_ZONES[0] + 1e-6)
+
+    # Closed-loop 18 mph hands-off line ride still arrests drift smoothly (drops == 0) and reaches 5s/10s/15s escalation.
+    lka = LaneKeepController()
+    left_y = -0.99
+    curv = 0.0
+    anchor = 0.0
+    peak = 0.0
+    was_active = False
+    lat_vel_out = 0.15
+    crown_accel_out = 0.06
+    min_d_left = 99.0
+    off_ticks = 0
+    alerts_seen = set()
+
+    for tick in range(1600):
+      left_y += lat_vel_out * DT_CTRL
+      lat_vel_out += (crown_accel_out - curv * v2) * DT_CTRL
+      lka.update(_model(left_y=left_y, right_y=left_y + 3.6), v_ego=v_ego, steering_angle_deg=0.0,
+                 steering_torque=0.0, min_activation_speed_mph=15.0, model_updated=(tick % 5 == 0))
+      alerts_seen.add(lka.alert)
+      d_left = -left_y - (lka.w_half + lka.camera_offset)
+      min_d_left = min(min_d_left, d_left)
+      if lka.active:
+        if not was_active:
+          anchor = curv
+          peak = curv
+        guided, anchor = compute_lka_guided_curvature(
+          current_curvature=curv,
+          anchor_curvature=anchor,
+          lka_desired_curvature=lka.desired_curvature,
+          d_dot=lka._d_dot_left,
+          v_ego=v_ego,
+          nudge_right=True,
+          max_inward_accel=lka.inward_accel_cap,
+          lka_peak_curvature=peak,
+          road_curvature=lka.road_curvature,
+          d_err=lka.active_d_err,
+        )
+        peak = max(peak, guided)
+        target_curv = max(anchor, guided)
+      else:
+        if tick > 25 and lka.alert != LaneKeepAlert.EMERGENCY_DEPARTURE:
+          off_ticks += 1
+        target_curv = 0.0
+      was_active = lka.active
+      curv += (DT_CTRL / (0.10 + DT_CTRL)) * (target_curv - curv)
+      if lka.alert == LaneKeepAlert.EMERGENCY_DEPARTURE:
+        break
+
+    self.assertGreater(min_d_left, -0.35)
+    self.assertEqual(off_ticks, 0)
+    self.assertIn(LaneKeepAlert.KEEP_HANDS_ON_WHEEL, alerts_seen)
+    self.assertIn(LaneKeepAlert.KEEP_HANDS_ON_WHEEL_CHIME, alerts_seen)
+    self.assertIn(LaneKeepAlert.EMERGENCY_DEPARTURE, alerts_seen)
 
 
 if __name__ == "__main__":
