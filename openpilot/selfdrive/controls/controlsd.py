@@ -837,7 +837,7 @@ class Controls:
         nudge_right=nudge_right,
         max_inward_accel=float(getattr(self.lka, "inward_accel_cap", LKA_MAX_INWARD_ACCEL_MPS2)),
         lka_peak_curvature=self.lka_peak_curvature,
-        road_curvature=float(model_v2.action.desiredCurvature) if hasattr(model_v2, "action") else 0.0,
+        road_curvature=float(getattr(self.lka, "road_curvature", 0.0)),
         d_err=float(getattr(self.lka, "active_d_err", 0.0)),
       )
       self.lka_entry_curvature = updated_anchor
