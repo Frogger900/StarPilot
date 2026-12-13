@@ -293,3 +293,20 @@ def test_early_crosstrek_long_limits_fail_closed_for_invalid_native_sources():
   finally:
     safety.init_tests()
     safety.set_safety_hooks(structs.CarParams.SafetyModel.noOutput, 0)
+
+
+def test_legacy_2025_warm_stop_and_go_brake_creep_regrants_permission():
+  item = stock_module.TestSubaruStockAol(methodName='runTest')
+  item.setUp()
+  try:
+    item.configure(2065, 32)
+    neutral(item)
+    assert item.feed(main=True, gear=121, speed=54, brake=False, host_mask=1) == 1
+
+    # Red-light stop withdraws host lateral request while Main stays armed.
+    assert item.feed(main=True, gear=121, speed=0, brake=True, host_mask=0) == 0
+
+    # Creeping forward past standstill while feathering the brake re-grants permission immediately.
+    assert item.feed(main=True, gear=121, speed=54, brake=True, host_mask=1) == 1
+  finally:
+    item.tearDown()
