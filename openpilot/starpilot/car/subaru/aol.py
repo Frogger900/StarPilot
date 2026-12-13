@@ -24,6 +24,9 @@ def _drive_gear(cp, state):
   return state.gearShifter == structs.CarState.GearShifter.drive
 
 
+PARK_REARM_SETTLE_NS = 250_000_000
+
+
 class SubaruStockCardIntent(AolCardIntent):
   observe_stock_engagement = True
 
@@ -39,6 +42,7 @@ class SubaruStockCardIntent(AolCardIntent):
     self._pending_main_after_ns = 0
     self._pending_main_restriction_ns = 0
     self._deferred_park_main = False
+    self._park_unlatched_since_ns = 0
     self._soft_disable_pause = False
     self._soft_disable_paused_lat = False
     self.main_arm_ns = 0
@@ -76,10 +80,27 @@ class SubaruStockCardIntent(AolCardIntent):
     physical_safe = base_safe and CS.gearShifter in allowed_gears
     if not main or not base_safe:
       self._deferred_park_main = False
+      self._park_unlatched_since_ns = 0
     elif self.main_arm and self.allow_manumatic and not physical_safe:
       if fresh_main or (self._previous_main is None and CS.gearShifter == structs.CarState.GearShifter.park):
         self._deferred_park_main = True
-    if self.main_arm and (fresh_main or self._deferred_park_main) and physical_safe:
+      elif CS.gearShifter == structs.CarState.GearShifter.park and not self.allowed_latch and not self._soft_disable_pause:
+        if now_ns <= 0:
+          self._deferred_park_main = True
+        else:
+          if self._park_unlatched_since_ns == 0:
+            self._park_unlatched_since_ns = now_ns
+          elif now_ns - self._park_unlatched_since_ns >= PARK_REARM_SETTLE_NS:
+            self._deferred_park_main = True
+      elif CS.gearShifter != structs.CarState.GearShifter.park:
+        self._park_unlatched_since_ns = 0
+    else:
+      self._park_unlatched_since_ns = 0
+    park_ready = (
+      self._deferred_park_main and not self._fault_inhibit and
+      not CS.doorOpen and not CS.seatbeltUnlatched and not self._soft_disable_pause
+    )
+    if self.main_arm and (fresh_main or park_ready) and physical_safe:
       self._deferred_park_main = False
       self._pending_main_ns = now_ns
       self._pending_main_after_ns = self._main_observed_ns
@@ -108,6 +129,7 @@ class SubaruStockCardIntent(AolCardIntent):
     if not main:
       self.main_arm_ns = 0
       self._deferred_park_main = False
+      self._park_unlatched_since_ns = 0
       if self._soft_disable_paused_lat:
         self.pause_lateral = False
         self._soft_disable_paused_lat = False

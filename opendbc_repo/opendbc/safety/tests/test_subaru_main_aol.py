@@ -156,6 +156,44 @@ def test_legacy_2025_cvt_manual_gears():
     item.tearDown()
 
 
+@pytest.mark.parametrize('param, expected', [
+  (145, 1),
+  (17, 1),
+  (1041, 1),
+  (2065, 1),
+  (3089, 1),
+  (209, 0),
+  (4096, 0),
+])
+def test_legacy_2025_drive_park_drive_auto_rearms_with_main_held(param, expected):
+  item = stock_module.TestSubaruStockAol(methodName='runTest')
+  item.setUp()
+  try:
+    debug = item.safety.set_safety_hooks(structs.CarParams.SafetyModel.allOutput, 0) == 0
+    item.configure(param)
+    neutral(item)
+    if not debug and param in (1041, 3089):
+      assert item.feed() == 0
+      return
+
+    # 1. Warm Drive session: armed == 1 with Cruise_On held True.
+    assert item.feed(main=True, gear=121, speed=54, host_mask=1) == 1
+
+    # 2. Shift to Park and drop heartbeat so subaru_aol_armed clears cleanly (as Park wrongGear does on car).
+    item.safety.set_aol_test_heartbeat(False)
+    assert item.feed(main=True, gear=4, speed=0, host_mask=0) == 0
+
+    # 3. Feed Park 0x48=4 and 0x321 Cruise_On=1 with host_mask=0 so firmware records park_seen -> main_epoch.
+    assert item.feed(main=True, gear=4, speed=0, host_mask=0) == 0
+
+    # 4. Shift through Reverse, then back to moving Drive with heartbeat restored and host_mask=1 (no Main cycle).
+    assert item.feed(main=True, gear=3, speed=0, host_mask=0) == 0
+    item.safety.set_aol_test_heartbeat(True)
+    assert item.feed(main=True, gear=121, speed=54, host_mask=1) == expected
+  finally:
+    item.tearDown()
+
+
 @pytest.mark.parametrize('param, experience, max_torque', [(0, 0, 2047), (8192, 0, 3071), (8192, 32, 3071), (8200, 0, 3071), (8200, 32, 3071)])
 def test_early_crosstrek_steering_limit(param, experience, max_torque):
   item = stock_module.TestSubaruStockAol(methodName='runTest')
