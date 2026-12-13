@@ -740,3 +740,110 @@ def test_legacy_2025_drive_park_drive_auto_rearms_without_main_cycle():
       t_b += 10_000_000
       observe(blk_intent, blk_cs, t_b, t_b, False)
       assert blk_intent.allowed_latch
+
+
+def test_legacy_2025_warm_stop_brake_creep_clears_initial_wait_and_resets_on_unlatch():
+  from types import SimpleNamespace
+  from opendbc.car.subaru.interface import CarInterface
+  from opendbc.car.subaru.values import CAR
+  from openpilot.cereal import log
+  from openpilot.selfdrive.selfdrived.events import Events
+  from openpilot.selfdrive.selfdrived.selfdrived import SelfdriveD
+  from openpilot.starpilot.aol.runtime import AxisDecision
+
+  Gear = structs.CarState.GearShifter
+  AlertLevel = log.DriverMonitoringState.AlertLevel
+  data = {
+    'modelV2': SimpleNamespace(),
+    'extrinsicsCalibration': SimpleNamespace(calStatus=log.ExtrinsicsCalibration.Status.calibrated),
+    'driverMonitoringState': SimpleNamespace(lockout=False, alwaysOnLockout=False, alertLevel=AlertLevel.none),
+  }
+
+  class _Sm:
+    def all_checks(self, keys):
+      return all(k in data for k in keys)
+
+    def __getitem__(self, key):
+      return data[key]
+
+  drive = SelfdriveD.__new__(SelfdriveD)
+  drive.CP = CarInterface.get_non_essential_params(CAR.SUBARU_LEGACY_2025)
+  drive.CP.alternativeExperience = 32
+  drive.enabled = False
+  drive.active = False
+  drive.initialized = True
+  drive.events = Events()
+  drive.aol_settings = AolSettings(True, 0., 0, 0, (0, 0, 0), (0, 0, 0), lka_enabled=False)
+  drive.aol_dm_lateral_inhibit = False
+  drive.aol_authority_lost = False
+  drive._subaru_aol_latch_granted = False
+  drive.aol_session_id = "test-session"
+  drive.aol_car_state_log_ns = 0
+  drive.aol_axis_decision = AxisDecision()
+  drive.nostalgia_paddle_cancel = False
+  drive.aol_cruise_main_required = True
+  drive.car_state_samples = ()
+  drive.car_state_envelopes = ()
+  vars(drive)['sm'] = _Sm()
+
+  def _cs(*, standstill: bool, v_ego: float, brake: bool):
+    cs = state()
+    cs.canValid = True
+    cs.gearShifter = Gear.drive
+    cs.cruiseState.available = True
+    cs.standstill = standstill
+    cs.vEgo = v_ego
+    cs.vEgoRaw = v_ego
+    cs.brakePressed = brake
+    return cs
+
+  intent = SimpleNamespace(settingsQualified=True, allowedLatch=True, lateralArmed=True,
+                           pauseLateral=False, pauseLongitudinal=False, optionalSetRelease=False)
+  native = SimpleNamespace(compatible=True, protocolVersion=1, axisSessionId="test-session",
+                           requestedLateral=False, lateralAllowed=False,
+                           requestedLongitudinal=False, longitudinalAllowed=False, pandaInventory=())
+
+  # 1. Before first grant after arming, initial_wait holds off lateral during brake-creep.
+  decision = drive._decide_aol_axes(_cs(standstill=False, v_ego=0.6, brake=True), intent, native)
+  assert not decision.desired_lateral
+  assert not drive._subaru_aol_latch_granted
+
+  # 2. Releasing brake enables request, and native grant sets _subaru_aol_latch_granted.
+  decision = drive._decide_aol_axes(_cs(standstill=False, v_ego=0.6, brake=False), intent, native)
+  assert decision.desired_lateral
+  native.requestedLateral = True
+  native.lateralAllowed = True
+  decision = drive._decide_aol_axes(_cs(standstill=False, v_ego=0.6, brake=False), intent, native)
+  assert decision.lateral_active
+  assert drive._subaru_aol_latch_granted
+
+  # 3. Stop at a red light withdraws native grant without losing latch history; brake-creep re-engages immediately.
+  decision = drive._decide_aol_axes(_cs(standstill=True, v_ego=0.0, brake=True), intent, native)
+  assert not decision.desired_lateral
+  native.requestedLateral = False
+  native.lateralAllowed = False
+  decision = drive._decide_aol_axes(_cs(standstill=True, v_ego=0.0, brake=True), intent, native)
+  assert not decision.desired_lateral
+  assert drive._subaru_aol_latch_granted
+
+  decision = drive._decide_aol_axes(_cs(standstill=False, v_ego=0.6, brake=True), intent, native)
+  assert decision.desired_lateral
+
+  # 4. Native denial while requested or disarming resets _subaru_aol_latch_granted so initial_wait re-applies.
+  native.requestedLateral = True
+  native.lateralAllowed = False
+  decision = drive._decide_aol_axes(_cs(standstill=False, v_ego=0.6, brake=True), intent, native)
+  assert not drive._subaru_aol_latch_granted
+  assert not decision.desired_lateral
+
+  native.requestedLateral = True
+  native.lateralAllowed = True
+  drive._decide_aol_axes(_cs(standstill=False, v_ego=0.6, brake=False), intent, native)
+  assert drive._subaru_aol_latch_granted
+
+  intent.allowedLatch = False
+  intent.lateralArmed = False
+  native.requestedLateral = False
+  native.lateralAllowed = False
+  drive._decide_aol_axes(_cs(standstill=False, v_ego=0.6, brake=False), intent, native)
+  assert not drive._subaru_aol_latch_granted

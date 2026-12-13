@@ -176,6 +176,7 @@ class SelfdriveD:
     self.aol_axis_decision = AxisDecision()
     self.aol_dm_lateral_inhibit = False
     self.aol_authority_lost = False
+    self._subaru_aol_latch_granted = False
     self.aol_transport_pause = TransportPause(self.CP, self.aol_session_id)
     self.aol_fault_reason = 'none'
     self.steering_authority_unavailable = False
@@ -2202,6 +2203,21 @@ class SelfdriveD:
     esc_off_lateral_only = mqb_esc_off_lateral_only(self.CP, CS, intent)
     if esc_off_lateral_only:
       lateral_events = [event for event in lateral_events if event != EventName.espDisabled]
+    subaru_latched = bool(
+      intent is not None and intent.allowedLatch and
+      CS.cruiseState.available and
+      not CS.steerFaultPermanent and
+      not getattr(self, 'aol_authority_lost', False) and
+      native is not None and native.compatible
+    )
+    if not subaru_latched or (native.requestedLateral and not native.lateralAllowed):
+      self._subaru_aol_latch_granted = False
+    elif native.lateralAllowed:
+      self._subaru_aol_latch_granted = True
+    subaru_initial_wait = bool(
+      not getattr(self, '_subaru_aol_latch_granted', False) and
+      (native is None or not native.lateralAllowed)
+    )
     if gear_pause:
       lateral_events = [event for event in lateral_events if event not in (EventName.wrongGear, EventName.reverseGear)]
     speed_limited = EventName.speedTooHigh in lateral_events
@@ -2283,7 +2299,7 @@ class SelfdriveD:
       pause_brake_mps=pause_brake_mps,
       gear_pause=gear_pause,
       lateral_inhibit=self.aol_dm_lateral_inhibit or sng_standstill_lateral_inhibit(
-        self.CP, CS, initial_wait=bool(native is None or not native.lateralAllowed)) or
+        self.CP, CS, initial_wait=subaru_initial_wait) or
         volkswagen_lateral_output_inhibited(self.CP, CS) or any(
         sample.steerFaultTemporary or pause_brake_mps > 0 and sample.brakePressed and not sample.standstill and
         sample.vEgo < pause_brake_mps

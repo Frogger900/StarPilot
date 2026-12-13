@@ -556,6 +556,84 @@ class TestLegacy2025Aol(unittest.TestCase):
         state.out.gearShifter = structs.CarState.GearShifter.park
         self.assertEqual(_step_to_hud(controller, command, state)['LKAS_Dash_State'], 2)
 
+  def test_low_speed_aol_dash_green_bridges_brief_handoff_and_respects_coop_standstill(self):
+    for candidate in (CAR.SUBARU_LEGACY_2025,):
+      with self.subTest(candidate=candidate):
+        cp, _, command, state = setup_controller(candidate)
+        cp.alternativeExperience = 32
+        controller = CarController(DBC[candidate], cp)
+        controller.coop_enabled = True
+        state.out.cruiseState.available = True
+        state.out.gearShifter = structs.CarState.GearShifter.drive
+        state.aol_enabled = True
+        state.lateral_off = False
+        command.hudControl.lanesVisible = True
+
+        # Co-op steering at standstill keeps the wheel icon green on light steering touch.
+        state.out.vEgo = 0.0
+        state.out.vEgoRaw = 0.0
+        state.out.standstill = True
+        state.out.steeringPressed = True
+        command.enabled = False
+        command.latActive = False
+        self.assertEqual(_step_to_hud(controller, command, state)['LKAS_Dash_State'], 2)
+        self.assertTrue(controller.aol_dash_green_last)
+
+        # Active creep engages steering, then brief <= 29-tick inactive drop stays green below 1.5 m/s.
+        state.out.steeringPressed = False
+        state.out.standstill = False
+        state.out.vEgo = 0.8
+        state.out.vEgoRaw = 0.8
+        command.enabled = True
+        command.latActive = True
+        self.assertEqual(_step_to_hud(controller, command, state)['LKAS_Dash_State'], 2)
+
+        command.enabled = False
+        command.latActive = False
+        state.out.brakePressed = True
+        for _ in range(2):
+          self.assertEqual(_step_to_hud(controller, command, state)['LKAS_Dash_State'], 2)
+          self.assertTrue(controller.aol_dash_green_last)
+
+        # Re-engaging within the bridge window clears the counter cleanly.
+        command.enabled = True
+        command.latActive = True
+        self.assertEqual(_step_to_hud(controller, command, state)['LKAS_Dash_State'], 2)
+        self.assertEqual(controller.aol_low_speed_drop_ticks, 0)
+
+        # Prolonged drop (> 30 ticks) drops to white cleanly once the 0.30s bridge expires.
+        command.enabled = False
+        command.latActive = False
+        for _ in range(2):
+          self.assertEqual(_step_to_hud(controller, command, state)['LKAS_Dash_State'], 2)
+        for _ in range(2):
+          hud = _step_to_hud(controller, command, state)
+        self.assertEqual(hud['LKAS_Dash_State'], 1)
+        self.assertFalse(controller.aol_dash_green_last)
+
+        # Without co-op, standstill steeringPressed does not hold or bridge green.
+        controller.coop_enabled = False
+        state.out.vEgo = 0.0
+        state.out.vEgoRaw = 0.0
+        state.out.standstill = True
+        state.out.steeringPressed = False
+        self.assertEqual(_step_to_hud(controller, command, state)['LKAS_Dash_State'], 2)
+        state.out.steeringPressed = True
+        self.assertEqual(_step_to_hud(controller, command, state)['LKAS_Dash_State'], 1)
+
+        # Above 1.5 m/s, an unlatched drop is never bridged.
+        controller.coop_enabled = True
+        state.out.steeringPressed = False
+        state.out.standstill = False
+        state.out.vEgo = 2.0
+        state.out.vEgoRaw = 2.0
+        command.enabled = True
+        command.latActive = True
+        self.assertEqual(_step_to_hud(controller, command, state)['LKAS_Dash_State'], 2)
+        command.enabled = False
+        command.latActive = False
+        self.assertEqual(_step_to_hud(controller, command, state)['LKAS_Dash_State'], 1)
+
 
 if __name__ == '__main__':
   unittest.main()

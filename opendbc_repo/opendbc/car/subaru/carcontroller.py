@@ -68,6 +68,7 @@ class CarController(CarControllerBase):
     self.lka_chime_alert_last = structs.CarControl.HUDControl.AudibleAlert.none
     self.lka_chime_pulse_ticks = 0
     self.aol_non_drive_ticks = 0
+    self.aol_low_speed_drop_ticks = 0
     self.aol_dash_green_last = False
     self.aol_unlatched_drive_ticks = 0
     self.aol_unlatched_chime_fired = False
@@ -191,25 +192,47 @@ class CarController(CarControllerBase):
       CS.out.steerFaultTemporary or CS.out.steerFaultPermanent
     ):
       self.aol_non_drive_ticks = 0
+      self.aol_low_speed_drop_ticks = 0
       self.aol_dash_green_last = False
       return False
     Gear = structs.CarState.GearShifter
     if CS.out.gearShifter == Gear.park:
       self.aol_non_drive_ticks = 0
+      self.aol_low_speed_drop_ticks = 0
       green = bool(hud_control.lanesVisible)
       self.aol_dash_green_last = green
       return green
     if CS.out.gearShifter in (Gear.drive, Gear.manumatic):
       self.aol_non_drive_ticks = 0
+      standstill_override = (
+        (not self.coop_enabled and bool(CS.out.steeringPressed)) or
+        self.angle_driver_override or self.angle_handoff_active
+      )
       stationary_aol_green = bool(
         hud_control.lanesVisible and
         (CS.out.standstill or CS.out.vEgoRaw <= 0.44704) and
-        not CS.out.steeringPressed and
-        not self.angle_driver_override and not self.angle_handoff_active
+        not standstill_override
       )
-      green = bool(self.angle_was_active or stationary_aol_green)
-      self.aol_dash_green_last = green
-      return green
+      active_green = bool(self.angle_was_active or stationary_aol_green)
+      if active_green:
+        self.aol_low_speed_drop_ticks = 0
+        self.aol_dash_green_last = True
+        return True
+      # Bridge brief low-speed stop-and-go handoff/IPC gaps while lanes remain visible.
+      if (
+        self.aol_dash_green_last and
+        hud_control.lanesVisible and
+        CS.out.vEgoRaw <= 1.5 and
+        not standstill_override and
+        self.aol_low_speed_drop_ticks < 30
+      ):
+        self.aol_low_speed_drop_ticks += 1
+        self.aol_dash_green_last = True
+        return True
+      self.aol_low_speed_drop_ticks = 0
+      self.aol_dash_green_last = False
+      return False
+    self.aol_low_speed_drop_ticks = 0
     self.aol_non_drive_ticks += 1
     if self.aol_non_drive_ticks >= 80:
       self.aol_dash_green_last = False
