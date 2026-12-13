@@ -59,6 +59,8 @@ class CarState(CarStateBase):
     self._lkas_event_hold_frames = 0
     self._lkas_mode_settle_frames = 0
     self.aol_unlatched = False
+    self.aol_latched = False
+    self.cruise_soft_disable = False
     self.car_gps_tracker = CarGpsTracker(CP)
     self.car_gps_supported = self.car_gps_tracker.config is not None
 
@@ -226,11 +228,14 @@ class CarState(CarStateBase):
     soft_disable = False
     if self.CP.carFingerprint in FROGGER_ANGLE_SIBLINGS | {CAR.SUBARU_LEGACY_2025}:
       soft_disable = cp_cam.vl["ES_DashStatus"].get("Cruise_Soft_Disable", 0) != 0
+    self.cruise_soft_disable = soft_disable
 
     if self.CP.carFingerprint in (CAR.SUBARU_CROSSTREK_2025, CAR.SUBARU_IMPREZA_2025, CAR.SUBARU_LEGACY_2025,
                                   CAR.SUBARU_ASCENT_2023, CAR.SUBARU_FORESTER_2022, CAR.SUBARU_OUTBACK_2023):
       ret.cruiseState.enabled = cp_es_brake.vl["ES_Status"]["Cruise_Activated"] != 0
-      ret.cruiseState.available = (cp_cam.vl["ES_DashStatus"]["Cruise_On"] != 0) and not soft_disable
+      ret.cruiseState.available = (cp_cam.vl["ES_DashStatus"]["Cruise_On"] != 0) and (
+        not soft_disable or bool(getattr(self, "aol_latched", False))
+      )
     elif self.CP.flags & (SubaruFlags.HYBRID | SubaruFlags.LKAS_ANGLE):
       # ES_DashStatus->Cruise_Activated_Dash is likely intended for the dash display only, as it falls
       # during user gas override and at standstill. ES_Status is missing on hybrid, so we use ES_Brake instead
@@ -276,7 +281,7 @@ class CarState(CarStateBase):
         cam_lkas_toggle = int(self.es_lkas_state_msg.get("LKAS_Dash_State", 0)) > 0
         steer_fault = bool(ret.steerFaultTemporary or ret.steerFaultPermanent)
         lkas_pressed = False
-        if steer_fault or not ret.cruiseState.available:
+        if steer_fault or not ret.cruiseState.available or soft_disable:
           self.prev_cam_lkas_toggle = None
           self._lkas_event_hold_frames = 0
         else:
@@ -297,8 +302,9 @@ class CarState(CarStateBase):
             ])
             ret.buttonEvents = button_events
             self._lkas_event_hold_frames -= 1
-        self._sync_subaru_lateral_mode(bool(ret.cruiseState.available), lkas_pressed)
-        self.prev_cruise_available = bool(ret.cruiseState.available)
+        if not (soft_disable and bool(getattr(self, "aol_latched", False))):
+          self._sync_subaru_lateral_mode(bool(ret.cruiseState.available), lkas_pressed)
+          self.prev_cruise_available = bool(ret.cruiseState.available)
 
       # TODO: Hybrid cars don't have ES_Distance, need a replacement
       if not (self.CP.flags & SubaruFlags.HYBRID):

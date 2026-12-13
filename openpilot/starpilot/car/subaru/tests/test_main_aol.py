@@ -524,3 +524,88 @@ def test_subaru_unlatched_comma_screen_alert_across_frogger_siblings():
   cs_lka.cruiseState.available = True
   _step(d_lka, cs_lka, 40)
   assert d_lka.AM.current_alert.alert_type == "subaruAolUnlatched/warning"
+
+
+def test_legacy_2025_mid_drive_soft_disable_pauses_without_unlatching_and_preserves_transport():
+  from opendbc.car.subaru.carstate import CarState
+  from opendbc.car.subaru.interface import CarInterface
+  from opendbc.car.subaru.values import CAR, FROGGER_ANGLE_SIBLINGS
+  from openpilot.starpilot.aol.tests.test_subaru_temporary_eps import baseline
+  from openpilot.starpilot.car.subaru.aol import create_intent, sync_legacy_card_lateral
+  from openpilot.starpilot.tests.test_ford_reverse_intent import NOW, PRODUCER, change, sample
+
+  for car in (CAR.SUBARU_LEGACY_2025, *sorted(FROGGER_ANGLE_SIBLINGS)):
+    cp = CarInterface.get_non_essential_params(car)
+    cp.alternativeExperience = 32
+    cs_obj = CarState(cp)
+    cs_obj.aol_enabled = True
+    cs_obj.lka_enabled = (car == CAR.SUBARU_LEGACY_2025)
+    cs_obj.lka_armed = cs_obj.lka_enabled
+    cs_obj.lateral_off = False
+    intent = create_intent(cp, AolSettings(True, 0., 0, 0, (0, 0, 0), (0, 0, 0), lka_enabled=cs_obj.lka_enabled))
+    card = SimpleNamespace(CP=cp, CI=SimpleNamespace(CS=cs_obj), aol_card_intent=intent)
+    cc = structs.CarControl(enabled=False)
+    cc.hudControl.lanesVisible = not cs_obj.lka_armed
+
+    # Cold/unlatched soft disable prevents arming.
+    cs = state()
+    observe(intent, cs, 1_000_000, 1_000_000, False)
+    cs_obj.cruise_soft_disable = True
+    intent.observe_vehicle_state(cs_obj)
+    cs.cruiseState.available = False
+    observe(intent, cs, 10_000_000, 1_000_000, False)
+    assert not intent.allowed_latch
+    assert not intent.pause_lateral
+
+    # Latched normally on fresh MAIN edge once clear.
+    cs_obj.cruise_soft_disable = False
+    intent.observe_vehicle_state(cs_obj)
+    cs.cruiseState.available = True
+    observe(intent, cs, 20_000_000, 10_000_000, False)
+    observe(intent, cs, 30_000_000, 20_000_000, False)
+    assert intent.allowed_latch
+    sync_legacy_card_lateral(card, cs, cc.as_reader())
+    assert cs_obj.aol_latched and not cs_obj.aol_unlatched
+
+    # Mid-drive Cruise_Soft_Disable pauses lateral output without dropping allowed_latch or corrupting LKA mode.
+    cs_obj.cruise_soft_disable = True
+    intent.observe_vehicle_state(cs_obj)
+    observe(intent, cs, 40_000_000, 30_000_000, False)
+    assert intent.allowed_latch
+    assert intent.pause_lateral
+    sync_legacy_card_lateral(card, cs, cc.as_reader())
+    assert cs_obj.aol_latched and not cs_obj.aol_unlatched
+    assert cs_obj.lka_armed == (car == CAR.SUBARU_LEGACY_2025)
+    assert not cs_obj.lateral_off
+
+    # Recovery clears pause_lateral immediately while preserving latch.
+    cs_obj.cruise_soft_disable = False
+    intent.observe_vehicle_state(cs_obj)
+    observe(intent, cs, 50_000_000, 40_000_000, False)
+    assert intent.allowed_latch
+    assert not intent.pause_lateral
+
+    # Turning Cruise Main OFF during soft disable unlatches and clears pause_lateral cleanly.
+    cs_obj.cruise_soft_disable = True
+    intent.observe_vehicle_state(cs_obj)
+    observe(intent, cs, 60_000_000, 50_000_000, False)
+    assert intent.pause_lateral
+    cs.cruiseState.available = False
+    observe(intent, cs, 70_000_000, 60_000_000, False)
+    assert not intent.allowed_latch
+    assert not intent.pause_lateral
+
+  # TransportPauseFeedback accepts paused transition (desiredLateral: True -> False) without resetting.
+  cp_t, st_t, fb_t = baseline(candidate=CAR.SUBARU_LEGACY_2025)
+  stamp_t = NOW
+  sm_off, _ = sample(cp_t, stamp_t + 10_000_000, stamp_t + 10_000_000, 2,
+                     active=False, requested=False, allowed=False, event_stamp=stamp_t + 10_000_000)
+  change(sm_off, 'aolAxisState', lambda a: setattr(a, 'desiredLateral', False))
+  assert not fb_t.observe(sm_off, cp_t, st_t, stamp_t + 10_000_000,
+                          latched=True, intent_producer_session=PRODUCER, intent_paused=True)
+  assert not fb_t.failed
+  sm_rec, _ = sample(cp_t, stamp_t + 20_000_000, stamp_t + 20_000_000, 3,
+                     active=True, requested=True, allowed=True, event_stamp=stamp_t + 20_000_000)
+  assert not fb_t.observe(sm_rec, cp_t, st_t, stamp_t + 20_000_000,
+                          latched=True, intent_producer_session=PRODUCER, intent_paused=False)
+  assert not fb_t.failed

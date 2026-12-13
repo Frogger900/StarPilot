@@ -186,6 +186,7 @@ class CarController(CarControllerBase):
   def _subaru_aol_dash_green(self, hud_control, CS, cruise_available: bool, lka_mode: bool, lateral_off: bool) -> bool:
     if (
       lka_mode or lateral_off or not cruise_available or
+      bool(getattr(CS, "cruise_soft_disable", False)) or
       CS.out.steerFaultTemporary or CS.out.steerFaultPermanent
     ):
       self.aol_non_drive_ticks = 0
@@ -267,7 +268,7 @@ class CarController(CarControllerBase):
       CC.enabled or subaru_aol_qualified(self.CP, marked_only=True) or is_lka_mode
     )
     if frogger_hud:
-      armed = CS.out.cruiseState.available
+      armed = CS.out.cruiseState.available and not bool(getattr(CS, "cruise_soft_disable", False))
       if self.CP.openpilotLongitudinalControl:
         acc_lead_visible = bool(CC.longActive and not CS.out.gasPressed and CC.hudControl.leadVisible)
       else:
@@ -382,6 +383,7 @@ class CarController(CarControllerBase):
           else False
         )
         angle_available = (CC.latActive and aol_motion_ok and CS.out.cruiseState.available and
+                           not bool(getattr(CS, "cruise_soft_disable", False)) and
                            (independent_lateral or is_lka_nudge or (CC.enabled and CS.out.cruiseState.enabled and not CS.out.brakePressed)) and
                            gear_ok and
                            not lateral_off and
@@ -571,7 +573,7 @@ class CarController(CarControllerBase):
 
         if frogger_hud:
           in_drive = CS.out.gearShifter in (structs.CarState.GearShifter.drive, structs.CarState.GearShifter.manumatic)
-          cruise_available = CS.out.cruiseState.available
+          cruise_available = CS.out.cruiseState.available and not bool(getattr(CS, "cruise_soft_disable", False))
           if lka_supported:
             lka_mode = bool(getattr(CS, "lka_armed", False))
             lateral_off = self._subaru_effective_lateral_off(CS, CC)

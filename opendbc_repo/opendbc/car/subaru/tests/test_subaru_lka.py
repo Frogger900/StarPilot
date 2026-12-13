@@ -7,7 +7,7 @@ from opendbc.car.subaru.carcontroller import CarController
 from opendbc.car.subaru.carstate import CarState
 from opendbc.car.subaru.interface import CarInterface
 from opendbc.car.subaru.tests.test_ascent_angle import setup_controller, step
-from opendbc.car.subaru.values import CAR, CanBus, DBC, FROGGER_ANGLE_SIBLINGS, SUBARU_LKA_CARS
+from opendbc.car.subaru.values import CAR, CanBus, DBC, FROGGER_ANGLE_SIBLINGS, SUBARU_LKA_CARS, SubaruFlags
 from opendbc.safety.tests import test_subaru_gen2_angle_pair as pair
 from opendbc.safety.tests.libsafety import libsafety_py
 
@@ -937,6 +937,81 @@ class TestSubaruLka(unittest.TestCase):
       safety.set_alternative_experience(0)
       safety.set_safety_hooks(structs.CarParams.SafetyModel.noOutput, 0)
       safety.init_tests()
+
+  def test_mid_drive_soft_disable_preserves_latched_availability_and_pauses_output(self):
+    cp, _, command, state = setup_controller(CAR.SUBARU_LEGACY_2025)
+    cp.alternativeExperience = 32
+    cp.flags |= int(SubaruFlags.ASCENT_LKAS_ALERT)
+    controller = CarController(DBC[CAR.SUBARU_LEGACY_2025], cp)
+    state.aol_enabled = True
+    state.lka_enabled = False
+    state.lka_armed = False
+    state.out.cruiseState.available = True
+    state.out.gearShifter = structs.CarState.GearShifter.drive
+    state.out.standstill = False
+    state.out.vEgo = 20.0
+    state.out.vEgoRaw = 20.0
+    command.enabled = False
+    command.latActive = True
+    command.hudControl.lanesVisible = True
+    command.actuators.steeringAngleDeg = 4.0
+
+    # Normal latched drive: LKAS_Request == 1, dash green, alert armed.
+    for _ in range(3):
+      _, decoded = step(controller, command, state)
+    self.assertEqual(decoded['LKAS_Request'], 1)
+    hud = _step_to_hud(controller, command, state)
+    self.assertEqual(hud['LKAS_Dash_State'], 2)
+
+    # Mid-drive Cruise_Soft_Disable suppresses actuator output and green wheel while preserving Cruise_On availability.
+    state.cruise_soft_disable = True
+    _, paused_decoded = step(controller, command, state)
+    self.assertEqual(paused_decoded['LKAS_Request'], 0)
+    self.assertFalse(controller.angle_was_active)
+    paused_hud = _step_to_hud(controller, command, state)
+    self.assertEqual(paused_hud['LKAS_Dash_State'], 0)
+    controller.ascent_lkas_alert_counter_last = None
+    body = bytes([0x01, 0x1B, 0, 0, 0, 0, 0])
+    csum = (0xC4 + 0x03 + sum(body)) & 0xFF
+    state.es_lkas_alert_dat = bytes([csum]) + body
+    alert = controller._ascent_lkas_alert(command, state)
+    self.assertIsNotNone(alert)
+    self.assertEqual(alert[1][2], 0x1B)  # armed=False leaves stock 0x3C4 untouched during soft disable
+
+    # CarState gating: Cruise_Soft_Disable blocks unlatched availability, preserves latched availability & LKA mode.
+    from opendbc.car.subaru.carstate import CarState as SubaruCarState
+    cs_obj = SubaruCarState(cp)
+    cs_obj.aol_enabled = True
+    cs_obj.lka_enabled = True
+    cs_obj.last_lateral_mode_centering = False
+    parsers = SubaruCarState.get_can_parsers(cp)
+
+    def update_cs(*, cruise_on: int, soft_disable: int, lkas_dash: int = 0):
+      parsers[Bus.cam].vl['ES_DashStatus']['Cruise_On'] = cruise_on
+      parsers[Bus.cam].vl['ES_DashStatus']['Cruise_Soft_Disable'] = soft_disable
+      parsers[Bus.cam].vl['ES_LKAS_State']['LKAS_Dash_State'] = lkas_dash
+      parsers[Bus.pt].vl['Transmission']['Gear'] = 121
+      return cs_obj.update(parsers)
+
+    out_unlatched = update_cs(cruise_on=1, soft_disable=1)
+    self.assertFalse(out_unlatched.cruiseState.available)
+    self.assertTrue(cs_obj.cruise_soft_disable)
+
+    # Normal recovery while latched preserves LKA mode without calling _sync_subaru_lateral_mode.
+    cs_obj.aol_latched = True
+    update_cs(cruise_on=1, soft_disable=0, lkas_dash=0)
+    self.assertTrue(cs_obj.lka_armed)
+    cs_obj.prev_cam_lkas_toggle = True
+    out_latched_pause = update_cs(cruise_on=1, soft_disable=1, lkas_dash=0)
+    self.assertTrue(out_latched_pause.cruiseState.available)
+    self.assertTrue(cs_obj.lka_armed)
+    self.assertIsNone(cs_obj.prev_cam_lkas_toggle)
+    out_resumed = update_cs(cruise_on=1, soft_disable=0, lkas_dash=0)
+    self.assertTrue(out_resumed.cruiseState.available)
+    self.assertTrue(cs_obj.lka_armed)
+    self.assertEqual(list(out_resumed.buttonEvents), [])
+    out_main_off = update_cs(cruise_on=0, soft_disable=1)
+    self.assertFalse(out_main_off.cruiseState.available)
 
 
 if __name__ == '__main__':
