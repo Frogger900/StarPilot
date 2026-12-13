@@ -609,3 +609,134 @@ def test_legacy_2025_mid_drive_soft_disable_pauses_without_unlatching_and_preser
   assert not fb_t.observe(sm_rec, cp_t, st_t, stamp_t + 20_000_000,
                           latched=True, intent_producer_session=PRODUCER, intent_paused=False)
   assert not fb_t.failed
+
+
+def test_legacy_2025_drive_park_drive_auto_rearms_without_main_cycle():
+  from opendbc.car.subaru.interface import CarInterface
+  from opendbc.car.subaru.values import CAR, FROGGER_ANGLE_SIBLINGS
+  from openpilot.starpilot.car.subaru.aol import PARK_REARM_SETTLE_NS, create_intent
+
+  Gear = structs.CarState.GearShifter
+  ButtonEvent = structs.CarState.ButtonEvent
+  settings = AolSettings(True, 0., 0, 0, (0, 0, 0), (0, 0, 0))
+
+  for candidate in sorted(FROGGER_ANGLE_SIBLINGS | {CAR.SUBARU_LEGACY_2025}):
+    cp = CarInterface.get_non_essential_params(candidate)
+    cp.alternativeExperience = 32
+
+    # 1. Warm Drive -> Park (>= 250 ms) -> Reverse -> Drive (with 1 stale fault tick) auto re-arms.
+    intent = create_intent(cp, settings)
+    cs = state()
+    observe(intent, cs, 1_000_000, 1_000_000, False)
+    cs.cruiseState.available = True
+    observe(intent, cs, 10_000_000, 1_000_000, False)
+    observe(intent, cs, 20_000_000, 10_000_000, False)
+    assert intent.allowed_latch
+
+    # Shift to Park: fault_active clears latch, settle timer starts once unlatched.
+    cs.gearShifter = Gear.park
+    observe(intent, cs, 30_000_000, 20_000_000, True)
+    assert not intent.allowed_latch
+    assert not intent._deferred_park_main
+    observe(intent, cs, 30_000_000 + PARK_REARM_SETTLE_NS - 1, 20_000_000, True)
+    assert not intent._deferred_park_main
+    observe(intent, cs, 30_000_000 + PARK_REARM_SETTLE_NS, 20_000_000, True)
+    assert intent._deferred_park_main
+
+    # Shift through Reverse, then to Drive with 1 stale fault_active=True tick before clearing.
+    cs.gearShifter = Gear.reverse
+    t = 30_000_000 + PARK_REARM_SETTLE_NS + 10_000_000
+    observe(intent, cs, t, t, True)
+    assert intent._deferred_park_main
+    assert not intent.allowed_latch
+
+    cs.gearShifter = Gear.drive
+    t += 10_000_000
+    observe(intent, cs, t, t, True)
+    assert not intent.allowed_latch
+    assert intent._deferred_park_main  # stale Drive fault must not consume deferred Park intent
+
+    t_clear = t + 10_000_000
+    observe(intent, cs, t_clear, t_clear, False)
+    assert intent.allowed_latch
+
+    # 2. Brief (< 250 ms) Park blip does NOT set _deferred_park_main or auto re-arm.
+    cs.gearShifter = Gear.park
+    t = t_clear + 10_000_000
+    observe(intent, cs, t, t, True)
+    assert not intent.allowed_latch
+    t += 50_000_000
+    observe(intent, cs, t, t, True)
+    assert not intent._deferred_park_main
+    cs.gearShifter = Gear.drive
+    t += 10_000_000
+    observe(intent, cs, t, t, False)
+    t += 10_000_000
+    observe(intent, cs, t, t, False)
+    assert not intent.allowed_latch
+
+    # 3. Main OFF, Cancel press, accFaulted, and steerFaultPermanent in Park clear _deferred_park_main.
+    for clear_reason in ("main_off", "cancel", "acc_fault", "steer_perm"):
+      case_intent = create_intent(cp, settings)
+      case_cs = state()
+      observe(case_intent, case_cs, 1_000_000, 1_000_000, False)
+      case_cs.cruiseState.available = True
+      observe(case_intent, case_cs, 10_000_000, 1_000_000, False)
+      observe(case_intent, case_cs, 20_000_000, 10_000_000, False)
+      assert case_intent.allowed_latch
+      case_cs.gearShifter = Gear.park
+      observe(case_intent, case_cs, 30_000_000, 30_000_000, True)
+      observe(case_intent, case_cs, 30_000_000 + PARK_REARM_SETTLE_NS, 30_000_000, True)
+      assert case_intent._deferred_park_main
+
+      if clear_reason == "main_off":
+        case_cs.cruiseState.available = False
+      elif clear_reason == "cancel":
+        case_cs.buttonEvents = [ButtonEvent.new_message(type=ButtonEvent.Type.cancel, pressed=True)]
+      elif clear_reason == "acc_fault":
+        case_cs.accFaulted = True
+      elif clear_reason == "steer_perm":
+        case_cs.steerFaultPermanent = True
+      t_f = 30_000_000 + PARK_REARM_SETTLE_NS + 10_000_000
+      observe(case_intent, case_cs, t_f, t_f, True)
+      assert not case_intent._deferred_park_main
+      case_cs.buttonEvents = []
+      case_cs.accFaulted = False
+      case_cs.steerFaultPermanent = False
+      if clear_reason != "main_off":
+        case_cs.gearShifter = Gear.drive
+        t_f += 10_000_000
+        observe(case_intent, case_cs, t_f, t_f, False)
+        t_f += 10_000_000
+        observe(case_intent, case_cs, t_f, t_f, False)
+        assert not case_intent.allowed_latch
+
+    # 4. Door open or seatbelt unlatched in Drive holds _deferred_park_main until closed/buckled, then arms.
+    for blocker in ("door", "seatbelt"):
+      blk_intent = create_intent(cp, settings)
+      blk_cs = state()
+      observe(blk_intent, blk_cs, 1_000_000, 1_000_000, False)
+      blk_cs.cruiseState.available = True
+      observe(blk_intent, blk_cs, 10_000_000, 1_000_000, False)
+      observe(blk_intent, blk_cs, 20_000_000, 10_000_000, False)
+      assert blk_intent.allowed_latch
+      blk_cs.gearShifter = Gear.park
+      observe(blk_intent, blk_cs, 30_000_000, 30_000_000, True)
+      observe(blk_intent, blk_cs, 30_000_000 + PARK_REARM_SETTLE_NS, 30_000_000, True)
+      assert blk_intent._deferred_park_main
+
+      blk_cs.gearShifter = Gear.drive
+      if blocker == "door":
+        blk_cs.doorOpen = True
+      else:
+        blk_cs.seatbeltUnlatched = True
+      t_b = 30_000_000 + PARK_REARM_SETTLE_NS + 10_000_000
+      observe(blk_intent, blk_cs, t_b, t_b, False)
+      assert not blk_intent.allowed_latch
+      assert blk_intent._deferred_park_main
+
+      blk_cs.doorOpen = False
+      blk_cs.seatbeltUnlatched = False
+      t_b += 10_000_000
+      observe(blk_intent, blk_cs, t_b, t_b, False)
+      assert blk_intent.allowed_latch
