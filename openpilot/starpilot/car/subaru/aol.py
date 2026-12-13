@@ -39,7 +39,12 @@ class SubaruStockCardIntent(AolCardIntent):
     self._pending_main_after_ns = 0
     self._pending_main_restriction_ns = 0
     self._deferred_park_main = False
+    self._soft_disable_pause = False
+    self._soft_disable_paused_lat = False
     self.main_arm_ns = 0
+
+  def observe_vehicle_state(self, vehicle_state) -> None:
+    self._soft_disable_pause = bool(getattr(vehicle_state, 'cruise_soft_disable', False))
 
   def _lateral_enabled(self) -> bool:
     return bool(self.settings.enabled or (self.allow_lka and getattr(self.settings, 'lka_enabled', False)))
@@ -103,9 +108,19 @@ class SubaruStockCardIntent(AolCardIntent):
     if not main:
       self.main_arm_ns = 0
       self._deferred_park_main = False
+      if self._soft_disable_paused_lat:
+        self.pause_lateral = False
+        self._soft_disable_paused_lat = False
       self._record_latch_clear('subaru_main_off')
       self.allowed_latch = False
       self._withdraw_full_engagement()
+    if self.allow_manumatic and self._soft_disable_pause and self.allowed_latch:
+      if not self.pause_lateral:
+        self.pause_lateral = True
+        self._soft_disable_paused_lat = True
+    elif self._soft_disable_paused_lat:
+      self.pause_lateral = False
+      self._soft_disable_paused_lat = False
 
 
 def policy_for(cp):
@@ -257,6 +272,7 @@ def sync_legacy_card_lateral(card, cs, cc) -> None:
   unlatched = False
   if card.CP.carFingerprint in FROGGER_ANGLE_SIBLINGS | {CAR.SUBARU_LEGACY_2025}:
     intent = getattr(card, "aol_card_intent", None)
+    card.CI.CS.aol_latched = bool(intent is not None and intent.allowed_latch)
     unlatched = bool(
       intent is not None and
       intent._lateral_enabled() and
@@ -270,6 +286,7 @@ def sync_legacy_card_lateral(card, cs, cc) -> None:
     card.CI.CS.aol_unlatched = unlatched
   if (card.CP.carFingerprint in FROGGER_ANGLE_SIBLINGS | SUBARU_LKA_CARS and cs.cruiseState.available and
       not unlatched and
+      not bool(getattr(card.CI.CS, "cruise_soft_disable", False)) and
       getattr(card.CI.CS, "_lkas_mode_settle_frames", 0) == 0):
     if card.CP.carFingerprint in SUBARU_LKA_CARS and bool(getattr(card.CI.CS, "aol_enabled", True)):
       centering_active = bool(cc.hudControl.lanesVisible)
