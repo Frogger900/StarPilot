@@ -84,16 +84,16 @@ class TestSubaruCoopSteeringLaw(unittest.TestCase):
       ctrl = SubaruCoopSteeringController()
       # Prime was_active cleanly hands-off at 0 deg.
       self.assertEqual(ctrl.update(0.0, 0.0, 0.0, 0.0, True, enabled=True, max_angle=200.0), 0.0)
-      # Partial blend at 100 CAN (< COOP_TORQUE_FULL_BLEND=150) moves less than full blend at 160 CAN.
+      # Partial blend at 100 CAN (< COOP_TORQUE_FULL_BLEND=120) moves less than full blend at 120 CAN.
       partial_out = ctrl.update(0.0, 0.0, 6.0 * sign, 100.0 * sign, True, enabled=True, max_angle=200.0)
       self.assertGreater(abs(partial_out), 0.0)
       self.assertLess(abs(partial_out), (6.0 - COOP_RESISTANCE_LAG_DEG) * 0.99)
 
-      # Push driver wheel to 6.0*sign with full-blend torque (160 CAN in [150, 185]):
-      # target should trail meas by COOP_RESISTANCE_LAG_DEG (0.80 deg).
+      # Push driver wheel to 6.0*sign with full-blend torque (120 CAN == COOP_TORQUE_FULL_BLEND):
+      # target should trail meas by COOP_RESISTANCE_LAG_DEG (0.40 deg).
       ctrl = SubaruCoopSteeringController()
       self.assertEqual(ctrl.update(0.0, 0.0, 0.0, 0.0, True, enabled=True, max_angle=200.0), 0.0)
-      out = ctrl.update(0.0, 0.0, 6.0 * sign, 160.0 * sign, True, enabled=True, max_angle=200.0)
+      out = ctrl.update(0.0, 0.0, 6.0 * sign, 120.0 * sign, True, enabled=True, max_angle=200.0)
       self.assertAlmostEqual(out, (6.0 - COOP_RESISTANCE_LAG_DEG) * sign, places=4)
       self.assertTrue(ctrl.coop_active)
 
@@ -101,13 +101,13 @@ class TestSubaruCoopSteeringLaw(unittest.TestCase):
       # cooperative assist toward further_model without jumping > COOP_MODEL_ASSIST_MAX_LEAD_DEG
       # ahead of meas on a single tick, converging smoothly onto further_model as the wheel turns.
       further_model = 10.0 * sign
-      out_further = ctrl.update(further_model, out, 6.5 * sign, 160.0 * sign, True, enabled=True, max_angle=200.0)
+      out_further = ctrl.update(further_model, out, 6.5 * sign, 120.0 * sign, True, enabled=True, max_angle=200.0)
       self.assertGreater(abs(out_further), abs(out))
       self.assertLessEqual(abs(out_further), 6.5 + COOP_MODEL_ASSIST_MAX_LEAD_DEG + 1e-6)
       cur_out = out_further
       for step_i in range(40):
         cur_meas = min(10.0, 6.5 + (step_i + 1) * 0.20) * sign
-        cur_out = ctrl.update(further_model, cur_out, cur_meas, 160.0 * sign, True, enabled=True, max_angle=200.0)
+        cur_out = ctrl.update(further_model, cur_out, cur_meas, 120.0 * sign, True, enabled=True, max_angle=200.0)
         self.assertLessEqual(sign * (cur_out - cur_meas), COOP_MODEL_ASSIST_MAX_LEAD_DEG + 1e-6)
       self.assertAlmostEqual(cur_out, further_model, places=4)
 
@@ -131,16 +131,16 @@ class TestSubaruCoopSteeringLaw(unittest.TestCase):
   def test_anti_snap_back_when_easing_grip_above_deadzone(self):
     ctrl = SubaruCoopSteeringController()
     self.assertEqual(ctrl.update(0.0, 0.0, 0.0, 0.0, True, enabled=True, max_angle=200.0), 0.0)
-    # Ramp wheel & target out to +8.0 deg with 160 CAN (0.80 deg lag -> meas=8.8).
+    # Ramp wheel & target out to +8.0 deg with 120 CAN (0.40 deg lag -> meas=8.4).
     apply_last = 0.0
-    meas = 8.8
-    apply_last = ctrl.update(0.0, apply_last, meas, 160.0, True, enabled=True, max_angle=200.0)
+    meas = 8.4
+    apply_last = ctrl.update(0.0, apply_last, meas, 120.0, True, enabled=True, max_angle=200.0)
     self.assertAlmostEqual(apply_last, 8.0, places=4)
 
-    # Driver relaxes torque from 160 -> 120 -> 90 -> 56 CAN while still holding wheel at +8.6 deg.
+    # Driver relaxes torque from 120 -> 90 -> 56 CAN while still holding wheel at +8.2 deg.
     # Because follow_angle (7.8) < apply_last (8.0), target MUST hold at 8.0 with zero snap-back.
     for trq in (120.0, 90.0, 56.0):
-      held = ctrl.update(0.0, apply_last, 8.6, trq, True, enabled=True, max_angle=200.0)
+      held = ctrl.update(0.0, apply_last, 8.2, trq, True, enabled=True, max_angle=200.0)
       self.assertAlmostEqual(held, apply_last, places=6)
       self.assertTrue(ctrl.coop_active)
 
@@ -152,8 +152,8 @@ class TestSubaruCoopSteeringLaw(unittest.TestCase):
         apply_last = 142.7 * sign
         model_angle = 120.0 * sign
 
-        # Within COOP_UNWIND_LEAD_DEG (0.50 <= 0.80 deg), hold steady without slipping down.
-        held = ctrl.update(model_angle, apply_last, (142.7 - 0.5) * sign, trq * sign, True, enabled=True, max_angle=200.0)
+        # Within COOP_UNWIND_LEAD_DEG (0.30 <= 0.45 deg), hold steady without slipping down.
+        held = ctrl.update(model_angle, apply_last, (142.7 - 0.3) * sign, trq * sign, True, enabled=True, max_angle=200.0)
         self.assertAlmostEqual(held, apply_last, places=6)
         self.assertTrue(ctrl.coop_active)
 
@@ -171,7 +171,7 @@ class TestSubaruCoopSteeringLaw(unittest.TestCase):
         further_model = 150.0 * sign
         out_further = ctrl.update(further_model, 142.7 * sign, 140.0 * sign, trq * sign, True, enabled=True, max_angle=200.0)
         self.assertLessEqual(sign * (out_further - 140.0 * sign), COOP_MODEL_ASSIST_MAX_LEAD_DEG + 1e-6)
-        self.assertGreaterEqual(abs(out_further), 140.8 - 1e-4)
+        self.assertGreaterEqual(abs(out_further), 140.0 + COOP_UNWIND_LEAD_DEG - 1e-4)
 
   def test_low_speed_distant_model_angle_deadzone_crossing_does_not_snap_or_oscillate(self):
     # Reproduces 00000047 seg 17 (+ -> - across -55 CAN deadzone) and seg 20 (- -> + across +55 CAN)
@@ -209,7 +209,7 @@ class TestSubaruCoopSteeringLaw(unittest.TestCase):
   def test_smooth_release_ramp_and_mid_ramp_regrab(self):
     ctrl = SubaruCoopSteeringController()
     self.assertEqual(ctrl.update(0.0, 0.0, 0.0, 0.0, True, enabled=True, max_angle=200.0), 0.0)
-    apply_last = ctrl.update(0.0, 0.0, 12.8, 160.0, True, enabled=True, max_angle=200.0, v_ego=5.0)
+    apply_last = ctrl.update(0.0, 0.0, 12.0 + COOP_RESISTANCE_LAG_DEG, 120.0, True, enabled=True, max_angle=200.0, v_ego=5.0)
     self.assertAlmostEqual(apply_last, 12.0, places=4)
 
     # Drop below deadzone: ramps smoothly back toward model_angle=0 with increasing step size, no jump.
@@ -228,7 +228,7 @@ class TestSubaruCoopSteeringLaw(unittest.TestCase):
     # Highway blend-back (v_ego=25.0 m/s): rate stays capped at <= 6.5 deg/s across all ticks.
     hwy_ctrl = SubaruCoopSteeringController()
     self.assertEqual(hwy_ctrl.update(0.0, 0.0, 0.0, 0.0, True, enabled=True, max_angle=200.0, v_ego=25.0), 0.0)
-    hwy_last = hwy_ctrl.update(0.0, 0.0, 7.3, 160.0, True, enabled=True, max_angle=200.0, v_ego=25.0)
+    hwy_last = hwy_ctrl.update(0.0, 0.0, 6.5 + COOP_RESISTANCE_LAG_DEG, 120.0, True, enabled=True, max_angle=200.0, v_ego=25.0)
     self.assertAlmostEqual(hwy_last, 6.5, places=4)
     hwy_steps = []
     for _ in range(120):
@@ -242,13 +242,13 @@ class TestSubaruCoopSteeringLaw(unittest.TestCase):
     self.assertLessEqual(abs(hwy_last), 0.25)
 
     # Re-grab mid-ramp should immediately return to tracking cleanly.
-    apply_last = ctrl.update(0.0, 0.0, 10.8, 160.0, True, enabled=True, max_angle=200.0, v_ego=5.0)
+    apply_last = ctrl.update(0.0, 0.0, 10.0 + COOP_RESISTANCE_LAG_DEG, 120.0, True, enabled=True, max_angle=200.0, v_ego=5.0)
     _ = ctrl.update(0.0, apply_last, 10.0, 0.0, True, enabled=True, max_angle=200.0, v_ego=5.0)
     self.assertTrue(ctrl.blending_back)
-    regrab = ctrl.update(0.0, apply_last, 12.0, 160.0, True, enabled=True, max_angle=200.0, v_ego=5.0)
+    regrab = ctrl.update(0.0, apply_last, 12.0, 120.0, True, enabled=True, max_angle=200.0, v_ego=5.0)
     self.assertFalse(ctrl.blending_back)
     self.assertTrue(ctrl.coop_active)
-    self.assertAlmostEqual(regrab, 11.2, places=4)
+    self.assertAlmostEqual(regrab, 12.0 - COOP_RESISTANCE_LAG_DEG, places=4)
 
   def test_rising_active_edge_after_breakaway_ramps_smoothly(self):
     ctrl = SubaruCoopSteeringController()
@@ -278,6 +278,7 @@ class TestSubaruCoopCarControllerAndPandaSafety(unittest.TestCase):
         _, controller, command, state = _setup_coop_controller(car, coop_enabled=False)
         state.out.steeringRateDeg = 0.0
         state.out.steeringAngleDeg = 10.0
+        controller.apply_angle_last = 10.0
         for trq, rate, expected_req in ((high, 0, 1), (high + 1, 0, 1), (high + 1, 0, 0),
                                         (low, 0, 0), (low - 1, 2.5, 0), (0, 2.0, 0), (0, 2.0, 1)):
           state.out.steeringTorque = trq
@@ -294,6 +295,7 @@ class TestSubaruCoopCarControllerAndPandaSafety(unittest.TestCase):
       with self.subTest(car=car):
         _, controller, command, state = _setup_coop_controller(car, coop_enabled=True)
         state.out.steeringAngleDeg = 10.0
+        controller.apply_angle_last = 10.0
         state.out.steeringRateDeg = 0.0
         # Moderate/firm steering (below raised breakaway) stays actively cooperating!
         for trq in (160.0, high - 1.0, high):
@@ -322,7 +324,7 @@ class TestSubaruCoopCarControllerAndPandaSafety(unittest.TestCase):
         self.assertEqual(decoded_reengaged['LKAS_Request'], 1)
 
   def test_eps_stall_guard_still_fires_and_lka_mode_stays_isolated(self):
-    # EPS stall guard fires after 8 frames of > 5 deg error even with COOP_STEERING enabled.
+    # EPS stall guard fires after 4 frames of > 5 deg error (or immediately at > 7 deg) even with COOP_STEERING enabled.
     _, controller, command, state = _setup_coop_controller(CAR.SUBARU_LEGACY_2025, coop_enabled=True)
     state.out.vEgoRaw = state.out.vEgo = 5.0
     state.out.standstill = False
@@ -408,7 +410,168 @@ class TestSubaruCoopCarControllerAndPandaSafety(unittest.TestCase):
             steer, _ = step(controller, command, state)
             self.assertTrue(safety.safety_tx_hook(pair.TestSubaruGen2AnglePair.packet(steer)),
                             f"Panda rejected {car} steer frame during trq={trq}, angle={angle}")
+
+          # Unwind to straight-ahead (~1 deg) before testing 70 mph (31 m/s) highway breakaway & rising-edge re-engage.
+          hwy_prep = [(1.0, 0.0, -0.5) for _ in range(29)]
+          hwy_speed_kph = 31.0 * 3.6
+          spd_msg = packer.make_can_msg('Wheel_Speeds', 1, dict.fromkeys(('FL', 'FR', 'RL', 'RR'), hwy_speed_kph))
+          hwy_seq = (
+            [(1.0, 360.0, 0.1) for _ in range(4)] +
+            [(1.0, 0.0, 0.15) for _ in range(15)]
+          )
+          saw_drop = False
+          saw_reengage = False
+          for j, (model_ang, trq, delta) in enumerate(hwy_prep + hwy_seq):
+            t_us = 1_000_000 + (len(phases) + j) * 20_000
+            safety.set_timer(t_us)
+            if j == len(hwy_prep):
+              self.assertTrue(safety.safety_rx_hook(pair.TestSubaruGen2AnglePair.packet(spd_msg)))
+              state.out.vEgo = state.out.vEgoRaw = 31.0
+            angle = max(-180.0, min(180.0, angle + delta))
+            meas_msg = packer.make_can_msg('Steering_2', 0, {'Steering_Angle': angle})
+            self.assertTrue(safety.safety_rx_hook(pair.TestSubaruGen2AnglePair.packet(meas_msg)))
+            state.out.steeringAngleDeg = angle
+            state.out.steeringTorque = trq
+            state.out.steeringRateDeg = delta / 0.02
+            command.actuators.steeringAngleDeg = model_ang
+            steer, decoded = step(controller, command, state)
+            if j >= len(hwy_prep):
+              if decoded['LKAS_Request'] == 0:
+                saw_drop = True
+              elif saw_drop and decoded['LKAS_Request'] == 1:
+                saw_reengage = True
+            self.assertTrue(safety.safety_tx_hook(pair.TestSubaruGen2AnglePair.packet(steer)),
+                            f"Panda rejected {car} highway rising-edge frame j={j}, req={decoded['LKAS_Request']}, angle={angle}")
+          self.assertTrue(saw_drop and saw_reengage, f"{car} highway breakaway/reengage did not transition")
         finally:
           safety.set_alternative_experience(0)
           safety.set_safety_hooks(structs.CarParams.SafetyModel.noOutput, 0)
           safety.init_tests()
+
+  def test_legacy_2025_200_deg_outward_turn_handoff_and_reengage(self):
+    for sign in (-1.0, 1.0):
+      with self.subTest(sign=sign):
+        _, controller, command, state = _setup_coop_controller(CAR.SUBARU_LEGACY_2025, coop_enabled=True)
+        command.enabled = False
+        command.latActive = True
+        state.out.vEgo = state.out.vEgoRaw = 10.0
+        state.out.standstill = False
+
+        # Engage below 200 deg and wind outward toward 200.5 deg under sub-breakaway torque (240 < 265).
+        state.out.steeringAngleDeg = 199.5 * sign
+        state.out.steeringTorque = 240.0 * sign
+        state.out.steeringRateDeg = 5.0 * sign
+        controller.apply_angle_last = 199.5 * sign
+        _, active_d = step(controller, command, state)
+        self.assertEqual(active_d['LKAS_Request'], 1)
+        # While still < 200 deg, coop_max_angle=210 allows tracking past 200 without wall clamping.
+        state.out.steeringAngleDeg = 199.9 * sign
+        controller.apply_angle_last = 199.8 * sign
+        command.actuators.steeringAngleDeg = 200.5 * sign
+        _, d_pass = step(controller, command, state)
+        self.assertEqual(d_pass['LKAS_Request'], 1)
+
+        # Crossing >= 200 deg while steering outward yields immediately (no 200 deg wall fault!).
+        state.out.steeringAngleDeg = 200.5 * sign
+        state.out.steeringTorque = 240.0 * sign
+        state.out.steeringRateDeg = 40.0 * sign
+        _, handoff_d = step(controller, command, state)
+        self.assertEqual(handoff_d['LKAS_Request'], 0)
+        self.assertTrue(controller.angle_handoff_active)
+
+        # Remains handed off above 200 deg with no ping-pong, even if rate slows.
+        state.out.steeringAngleDeg = 205.0 * sign
+        state.out.steeringTorque = 10.0 * sign
+        state.out.steeringRateDeg = 2.0 * sign
+        _, hold_d = step(controller, command, state)
+        self.assertEqual(hold_d['LKAS_Request'], 0)
+
+        # Unwinding back below 200 deg while still turning fast stays handed off until rate settles.
+        state.out.steeringAngleDeg = 199.5 * sign
+        state.out.steeringRateDeg = -25.0 * sign
+        _, resume_wait = step(controller, command, state)
+        self.assertEqual(resume_wait['LKAS_Request'], 0)
+        state.out.steeringRateDeg = -2.0 * sign
+        _, resume_settling = step(controller, command, state)
+        self.assertEqual(resume_settling['LKAS_Request'], 0)
+        _, resumed = step(controller, command, state)
+        self.assertEqual(resumed['LKAS_Request'], 1)
+
+  def test_coop_2_frame_rate_limit_yield_and_tightened_stall_guard(self):
+    # 1. Driver outrunning rate cap (opposing torque > deadzone OR opposing rate > 35 deg/s) yields on frame 2.
+    for trq, rate in ((120.0, 15.0), (10.0, 42.0)):
+      with self.subTest(trq=trq, rate=rate):
+        _, controller, command, state = _setup_coop_controller(CAR.SUBARU_LEGACY_2025, coop_enabled=True)
+        command.enabled = True
+        command.latActive = True
+        state.out.vEgo = state.out.vEgoRaw = 15.0
+        state.out.standstill = False
+        state.out.steeringAngleDeg = 10.0
+        state.out.steeringTorque = 0.0
+        state.out.steeringRateDeg = 0.0
+        command.actuators.steeringAngleDeg = 10.0
+        controller.apply_angle_last = 10.0
+        _, d0 = step(controller, command, state)
+        self.assertEqual(d0['LKAS_Request'], 1)
+
+        # Simulate wheel 3.2 deg ahead of apply_angle_last while driver pushes/unwinds further away (err < 0, trq/rate > 0).
+        controller.apply_angle_last = 10.0
+        state.out.steeringAngleDeg = 13.2
+        state.out.steeringTorque = trq
+        state.out.steeringRateDeg = rate
+        _, d1 = step(controller, command, state)
+        self.assertEqual(d1['LKAS_Request'], 1)
+        self.assertEqual(controller.coop_lag_frames, 1)
+
+        controller.apply_angle_last = 10.0
+        state.out.steeringAngleDeg = 13.2
+        _, d2 = step(controller, command, state)
+        self.assertEqual(d2['LKAS_Request'], 0)
+        self.assertTrue(controller.angle_handoff_active)
+
+    # Hands-off normal model turn with same-sign rate > 35 deg/s (rate * err >= 0) must NOT falsely yield.
+    _, controller, command, state = _setup_coop_controller(CAR.SUBARU_LEGACY_2025, coop_enabled=True)
+    command.enabled = True
+    command.latActive = True
+    state.out.vEgo = state.out.vEgoRaw = 15.0
+    state.out.standstill = False
+    state.out.steeringAngleDeg = 10.0
+    state.out.steeringTorque = 0.0
+    state.out.steeringRateDeg = 0.0
+    command.actuators.steeringAngleDeg = 10.0
+    _, d0 = step(controller, command, state)
+    self.assertEqual(d0['LKAS_Request'], 1)
+    for _ in range(3):
+      controller.apply_angle_last = 13.5
+      state.out.steeringAngleDeg = 10.0
+      state.out.steeringTorque = 10.0
+      state.out.steeringRateDeg = 42.0  # err = +3.5, rate = +42 -> same sign (model leading wheel)
+      command.actuators.steeringAngleDeg = 13.5
+      _, d_ok = step(controller, command, state)
+      self.assertEqual(d_ok['LKAS_Request'], 1)
+      self.assertEqual(controller.coop_lag_frames, 0)
+
+    # 2. Tightened EPS stall guard: immediate yield at > 7.0 deg error; 4 frames at > 5.0 deg error.
+    _, ctrl_7, cmd_7, st_7 = _setup_coop_controller(CAR.SUBARU_LEGACY_2025, coop_enabled=True)
+    st_7.out.vEgo = st_7.out.vEgoRaw = 15.0
+    st_7.out.standstill = False
+    st_7.out.steeringAngleDeg = 0.0
+    cmd_7.actuators.steeringAngleDeg = 0.0
+    _, d_init = step(ctrl_7, cmd_7, st_7)
+    self.assertEqual(d_init['LKAS_Request'], 1)
+    ctrl_7.apply_angle_last = 0.0
+    st_7.out.steeringAngleDeg = 7.2
+    _, d_imm = step(ctrl_7, cmd_7, st_7)
+    self.assertEqual(d_imm['LKAS_Request'], 0)
+
+    _, ctrl_5, cmd_5, st_5 = _setup_coop_controller(CAR.SUBARU_LEGACY_2025, coop_enabled=True)
+    st_5.out.vEgo = st_5.out.vEgoRaw = 15.0
+    st_5.out.standstill = False
+    st_5.out.steeringAngleDeg = 0.0
+    cmd_5.actuators.steeringAngleDeg = 0.0
+    _, _ = step(ctrl_5, cmd_5, st_5)
+    for f in range(4):
+      ctrl_5.apply_angle_last = 0.0
+      st_5.out.steeringAngleDeg = 5.5
+      _, d_f = step(ctrl_5, cmd_5, st_5)
+      self.assertEqual(d_f['LKAS_Request'], 1 if f < 3 else 0)

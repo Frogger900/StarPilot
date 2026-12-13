@@ -8,8 +8,8 @@ from opendbc.car.interfaces import CarControllerBase
 from opendbc.car.subaru import subarucan
 from opendbc.car.subaru.coop_steering import (COOP_OVERRIDE_TORQUE_HIGH_LEGACY, COOP_OVERRIDE_TORQUE_HIGH_SIBLING,
                                               COOP_OVERRIDE_TORQUE_LOW_LEGACY, COOP_OVERRIDE_TORQUE_LOW_SIBLING,
-                                              COOP_REENGAGE_MAX_STEER_RATE, SubaruCoopSteeringController,
-                                              selected as subaru_coop_selected)
+                                              COOP_REENGAGE_MAX_STEER_RATE, COOP_TORQUE_DEADZONE,
+                                              SubaruCoopSteeringController, selected as subaru_coop_selected)
 from opendbc.car.subaru.jacobw_angle import MAX_ANGLE as JACOBW_MAX_ANGLE, filter_angle as jacobw_filter_angle, limit_angle as jacobw_limit_angle
 from opendbc.car.subaru.stock_aol import qualified as subaru_aol_qualified
 from opendbc.car.subaru.values import CAR, FROGGER_ANGLE_SIBLINGS, SUBARU_LKA_CARS, DBC, GLOBAL_ES_ADDR, CanBus, CarControllerParams, SubaruFlags
@@ -60,6 +60,7 @@ class CarController(CarControllerBase):
     self.apply_angle_last = 0.
     self.angle_was_active = False
     self.angle_override_frames = 0
+    self.coop_lag_frames = 0
     self.eps_stall_count = 0
     self.ascent_angle_initialized = False
     self.ascent_es_distance_counter_last = None
@@ -396,18 +397,44 @@ class CarController(CarControllerBase):
         angle_active = self.angle_active(CS, angle_available, lka_nudge=is_lka_nudge, apply_angle=angle_target,
                                          coop_active=coop_active, lka_bsd=is_lka_bsd)
         if self.CP.carFingerprint in FROGGER_ANGLE_SIBLINGS | {CAR.SUBARU_LEGACY_2025}:
-          if angle_active and self.angle_was_active and abs(self.apply_angle_last - CS.out.steeringAngleDeg) > 5.0:
+          if (self.CP.carFingerprint == CAR.SUBARU_LEGACY_2025 and not CC.enabled and
+              coop_active and angle_active and abs(CS.out.steeringAngleDeg) >= 200.0 and
+              (CS.out.steeringTorque * CS.out.steeringAngleDeg > 0.0 or
+               CS.out.steeringRateDeg * CS.out.steeringAngleDeg > 0.0)):
+            self.angle_handoff_active = True
+            angle_active = False
+            self.eps_stall_count = 0
+            self.coop_lag_frames = 0
+          angle_err = self.apply_angle_last - CS.out.steeringAngleDeg
+          abs_angle_err = abs(angle_err)
+          driver_outrunning = (
+            coop_active and abs_angle_err > 2.8 and (
+              (abs(CS.out.steeringTorque) > COOP_TORQUE_DEADZONE and CS.out.steeringTorque * angle_err < 0.0) or
+              (abs(CS.out.steeringRateDeg) > 35.0 and CS.out.steeringRateDeg * angle_err < 0.0)
+            )
+          )
+          if angle_active and self.angle_was_active and driver_outrunning:
+            self.coop_lag_frames += 1
+            if self.coop_lag_frames >= 2:
+              self.angle_handoff_active = True
+              angle_active = False
+              self.eps_stall_count = 0
+              self.coop_lag_frames = 0
+          else:
+            self.coop_lag_frames = 0
+          if angle_active and self.angle_was_active and abs_angle_err > 5.0:
             self.eps_stall_count += 1
-            if self.eps_stall_count >= 8:
+            if abs_angle_err > 7.0 or self.eps_stall_count >= 4:
               # Yield via handoff before EPS rack latches Steer_Error_1, then re-sync next step.
               self.angle_handoff_active = True
               angle_active = False
               self.eps_stall_count = 0
+              self.coop_lag_frames = 0
           else:
             self.eps_stall_count = 0
           if not angle_active and self.angle_filter is not None:
             self.angle_filter.x = CS.out.steeringAngleDeg
-        coop_max_angle = (200.0 if (self.CP.carFingerprint == CAR.SUBARU_LEGACY_2025 and not CC.enabled)
+        coop_max_angle = (210.0 if (self.CP.carFingerprint == CAR.SUBARU_LEGACY_2025 and not CC.enabled)
                           else (JACOBW_MAX_ANGLE if self.CP.carFingerprint in FROGGER_ANGLE_SIBLINGS else 545.0))
         angle_target = self.coop_steer.update(angle_target, self.apply_angle_last, CS.out.steeringAngleDeg,
                                               CS.out.steeringTorque, angle_active,
