@@ -204,8 +204,17 @@ class CarController(CarControllerBase):
       return green
     if CS.out.gearShifter in (Gear.drive, Gear.manumatic):
       self.aol_non_drive_ticks = 0
+      coop_standstill_crank = bool(
+        self.coop_enabled and (
+          abs(CS.out.steeringRateDeg) > 15.0 or
+          abs(CS.out.steeringTorque) >= 120.0
+        )
+      )
+      standstill_angle_blocked = abs(CS.out.steeringAngleDeg) > 180.0
       standstill_override = (
         (not self.coop_enabled and bool(CS.out.steeringPressed)) or
+        coop_standstill_crank or
+        standstill_angle_blocked or
         self.angle_driver_override or self.angle_handoff_active
       )
       stationary_aol_green = bool(
@@ -436,7 +445,13 @@ class CarController(CarControllerBase):
               (abs(CS.out.steeringRateDeg) > 35.0 and CS.out.steeringRateDeg * angle_err < 0.0)
             )
           )
-          if angle_active and self.angle_was_active and driver_outrunning:
+          driver_fast_turn = (
+            coop_active and
+            abs(CS.out.steeringRateDeg) > 75.0 and
+            abs(CS.out.steeringTorque) > 100.0 and
+            CS.out.steeringTorque * CS.out.steeringRateDeg > 0.0
+          )
+          if angle_active and self.angle_was_active and (driver_outrunning or driver_fast_turn):
             self.coop_lag_frames += 1
             if self.coop_lag_frames >= 2:
               self.angle_handoff_active = True

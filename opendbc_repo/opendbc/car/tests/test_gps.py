@@ -299,21 +299,37 @@ def test_subaru_starlink_gps_decode_na_gating_and_status6():
   parser = CANParser('subaru_global_2017_generated', [('Starlink_GPS', float('nan'))], 0)
   packer = CANPacker('subaru_global_2017_generated')
 
-  # Valid status=6, lat_flag=0 in North America -> hasFix=True and exact DMS decode.
+  # Valid status=6 (6.0 m) and live status=5 (20.0 m), lat_flag=0 in North America -> hasFix=True and exact DMS decode.
   msg = subaru_position(packer, status=6, counter=3)
   assert msg[1][0] == subaru_checksum(0x6BC, None, bytearray(msg[1]))
   parser.update([(1_000_000_000, [msg])])
   owner.update(parser)
   sample = owner.get()
   assert sample is not None and sample['hasFix']
+  assert sample['horizontalAccuracy'] == 6.0
   assert sample['latitude'] == pytest.approx(40.0 + 3.0 / 60.0 + 15.2 / 3600.0)
   assert sample['longitude'] == pytest.approx(-(77.0 + 7.0 / 60.0 + 3.0 / 3600.0))
 
-  # Status != 6 (including status=5 startup estimate), lat_flag != 0, or outside NA -> hasFix=False.
+  vals5 = {
+    'GPS_Status': 5, 'GPS_Lat_Flag': 0,
+    'GPS_Lat_Deg': 40.0, 'GPS_Lat_Min': 3.0, 'GPS_Lat_Sec': 15.2,
+    'GPS_Lon_Deg': 77.0, 'GPS_Lon_Min': 7.0, 'GPS_Lon_Sec': 3.0,
+  }
+  sample5 = parse_subaru_can_gps(vals5)
+  assert sample5 is not None and sample5['hasFix']
+  assert sample5['horizontalAccuracy'] == 20.0
+  assert sample5['latitude'] == pytest.approx(40.0 + 3.0 / 60.0 + 15.2 / 3600.0)
+  assert sample5['longitude'] == pytest.approx(-(77.0 + 7.0 / 60.0 + 3.0 / 3600.0))
+
+  # Status not in (5, 6), lat_flag != 0, or outside NA -> hasFix=False.
   for bad_kwargs in (
-    {'status': 5},
     {'status': 0},
+    {'status': 1},
+    {'status': 4},
     {'status': 7},
+    {'status': 9},
+    {'status': 5, 'lat_flag': 1},
+    {'status': 5, 'lat_deg': 10, 'lon_deg': 77},
     {'lat_flag': 1},
     {'lat_deg': 10, 'lon_deg': 77},
     {'lat_deg': 40, 'lon_deg': 10},
