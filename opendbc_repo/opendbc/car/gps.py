@@ -189,7 +189,7 @@ def parse_volkswagen_taos_can_gps(position: Mapping[str, float], motion: Mapping
 
 
 def parse_subaru_can_gps(gps: Mapping[str, float]) -> CarGpsSample | None:
-  """Decode Subaru Starlink DCM GPS (0x6BC) with strict status==6 and North America bounds."""
+  """Decode Subaru Starlink DCM GPS (0x6BC) with status in (5, 6) and North America bounds."""
   try:
     status = int(gps["GPS_Status"])
     lat_flag = int(gps["GPS_Lat_Flag"])
@@ -212,7 +212,7 @@ def parse_subaru_can_gps(gps: Mapping[str, float]) -> CarGpsSample | None:
   longitude = -(lon_deg + lon_min / 60.0 + lon_sec / 3600.0) if fields_valid else 0.0
   has_fix = (
     fields_valid and
-    status == 6 and
+    status in (5, 6) and
     lat_flag == 0 and
     15.0 <= latitude <= 75.0 and
     -170.0 <= longitude <= -50.0
@@ -226,7 +226,7 @@ def parse_subaru_can_gps(gps: Mapping[str, float]) -> CarGpsSample | None:
     "altitude": 0.0,
     "speed": 0.0,
     "bearingDeg": 0.0,
-    "horizontalAccuracy": 6.0,
+    "horizontalAccuracy": 6.0 if status == 6 else 20.0,
     "unixTimestampMillis": 0,
     "verticalAccuracy": 500.0,
     "bearingAccuracyDeg": 180.0,

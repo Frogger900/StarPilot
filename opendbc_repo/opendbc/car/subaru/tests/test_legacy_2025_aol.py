@@ -569,15 +569,38 @@ class TestLegacy2025Aol(unittest.TestCase):
         state.lateral_off = False
         command.hudControl.lanesVisible = True
 
-        # Co-op steering at standstill keeps the wheel icon green on light steering touch.
+        # Resting hand at standstill stays green under co-op; fast cranking, high torque, or > 180 deg drops white.
         state.out.vEgo = 0.0
         state.out.vEgoRaw = 0.0
         state.out.standstill = True
         state.out.steeringPressed = True
+        state.out.steeringAngleDeg = 5.0
+        state.out.steeringRateDeg = 0.0
+        state.out.steeringTorque = 60.0
         command.enabled = False
         command.latActive = False
         self.assertEqual(_step_to_hud(controller, command, state)['LKAS_Dash_State'], 2)
         self.assertTrue(controller.aol_dash_green_last)
+
+        state.out.steeringRateDeg = 50.0
+        self.assertEqual(_step_to_hud(controller, command, state)['LKAS_Dash_State'], 1)
+        self.assertFalse(controller.aol_dash_green_last)
+
+        state.out.steeringRateDeg = 0.0
+        self.assertEqual(_step_to_hud(controller, command, state)['LKAS_Dash_State'], 2)
+        state.out.steeringTorque = 130.0
+        self.assertEqual(_step_to_hud(controller, command, state)['LKAS_Dash_State'], 1)
+
+        state.out.steeringTorque = 0.0
+        self.assertEqual(_step_to_hud(controller, command, state)['LKAS_Dash_State'], 2)
+        state.out.steeringAngleDeg = 220.0
+        self.assertEqual(_step_to_hud(controller, command, state)['LKAS_Dash_State'], 1)
+
+        # Reset wheel state to centered before creep bridge test.
+        state.out.steeringPressed = False
+        state.out.steeringAngleDeg = 0.0
+        state.out.steeringRateDeg = 0.0
+        state.out.steeringTorque = 0.0
 
         # Active creep engages steering, then brief <= 29-tick inactive drop stays green below 1.5 m/s.
         state.out.steeringPressed = False

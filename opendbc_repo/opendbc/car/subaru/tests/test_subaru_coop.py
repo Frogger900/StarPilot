@@ -575,3 +575,55 @@ class TestSubaruCoopCarControllerAndPandaSafety(unittest.TestCase):
       st_5.out.steeringAngleDeg = 5.5
       _, d_f = step(ctrl_5, cmd_5, st_5)
       self.assertEqual(d_f['LKAS_Request'], 1 if f < 3 else 0)
+
+  def test_coop_fast_turn_yields_to_handoff_before_eps_servo_chatter(self):
+    _, controller, command, state = _setup_coop_controller(CAR.SUBARU_LEGACY_2025, coop_enabled=True)
+    command.enabled = True
+    command.latActive = True
+    state.out.vEgo = state.out.vEgoRaw = 1.0
+    state.out.standstill = False
+    state.out.steeringAngleDeg = -30.0
+    state.out.steeringTorque = 0.0
+    state.out.steeringRateDeg = 0.0
+    command.actuators.steeringAngleDeg = -30.0
+    controller.apply_angle_last = -30.0
+    _, d0 = step(controller, command, state)
+    self.assertEqual(d0['LKAS_Request'], 1)
+
+    # Low torque, slow rate, or opposing sign must NOT trigger fast-turn yield.
+    for rate, trq in ((-95.0, -80.0), (-50.0, -160.0), (-95.0, 120.0)):
+      state.out.steeringRateDeg = rate
+      state.out.steeringTorque = trq
+      state.out.steeringAngleDeg = -31.0
+      controller.apply_angle_last = -31.0
+      _, dn = step(controller, command, state)
+      self.assertEqual(dn['LKAS_Request'], 1)
+      self.assertEqual(controller.coop_lag_frames, 0)
+      self.assertFalse(controller.angle_handoff_active)
+
+    # Same-direction fast crank (|rate| > 75 deg/s, |trq| > 100 CAN) yields on frame 2 even with zero angle error.
+    state.out.steeringRateDeg = -95.0
+    state.out.steeringTorque = -160.0
+    state.out.steeringAngleDeg = -32.0
+    controller.apply_angle_last = -32.0
+    _, d1 = step(controller, command, state)
+    self.assertEqual(d1['LKAS_Request'], 1)
+    self.assertEqual(controller.coop_lag_frames, 1)
+
+    state.out.steeringAngleDeg = -34.0
+    controller.apply_angle_last = -34.0
+    _, d2 = step(controller, command, state)
+    self.assertEqual(d2['LKAS_Request'], 0)
+    self.assertTrue(controller.angle_handoff_active)
+    self.assertEqual(controller.coop_lag_frames, 0)
+
+    # Settles cleanly back to engaged once wheel rate <= 8 deg/s and torque <= 175 CAN.
+    state.out.steeringRateDeg = -2.0
+    state.out.steeringTorque = -50.0
+    state.out.steeringAngleDeg = -90.0
+    command.actuators.steeringAngleDeg = -90.0
+    _, d_wait = step(controller, command, state)
+    self.assertEqual(d_wait['LKAS_Request'], 0)
+    _, d_resumed = step(controller, command, state)
+    self.assertEqual(d_resumed['LKAS_Request'], 1)
+    self.assertFalse(controller.angle_handoff_active)
