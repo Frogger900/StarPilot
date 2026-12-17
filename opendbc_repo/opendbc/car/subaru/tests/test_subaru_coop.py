@@ -200,7 +200,7 @@ class TestSubaruCoopSteeringLaw(unittest.TestCase):
           apply_last = nxt
 
         # Converges cleanly onto model_angle once meas reaches model_angle.
-        for _ in range(70):
+        for _ in range(90):
           apply_last = ctrl.update(model_angle, apply_last, 119.0 * sign, trq * sign, True, enabled=True, max_angle=200.0, v_ego=15.0)
         self.assertAlmostEqual(apply_last, model_angle, places=4)
 
@@ -261,7 +261,7 @@ class TestSubaruCoopSteeringLaw(unittest.TestCase):
     self.assertFalse(ctrl.blending_back)
     self.assertLessEqual(abs(apply_last), 0.25)
 
-    # Highway blend-back (v_ego=25.0 m/s): ramps at 50 deg/s^2 and caps at <= 14.0 deg/s across all ticks.
+    # Highway blend-back (v_ego=25.0 m/s): ramps at 36 deg/s^2 and caps at <= 10.0 deg/s across all ticks.
     hwy_ctrl = SubaruCoopSteeringController()
     self.assertEqual(hwy_ctrl.update(0.0, 0.0, 0.0, 0.0, True, enabled=True, max_angle=200.0, v_ego=25.0), 0.0)
     hwy_last = hwy_ctrl.update(0.0, 0.0, 6.5 + COOP_RESISTANCE_LAG_DEG, COOP_TORQUE_FULL_BLEND, True, enabled=True, max_angle=200.0, v_ego=25.0)
@@ -279,14 +279,14 @@ class TestSubaruCoopSteeringLaw(unittest.TestCase):
     self.assertLessEqual(abs(hwy_last), 0.25)
 
     # Elastic return momentum carries seamlessly into blending_back without pausing at 0 deg/s,
-    # and lead ahead of stationary meas_angle stays capped at COOP_RESUME_MAX_LEAD_DEG (1.80 deg) with anti-windup.
+    # and lead ahead of stationary meas_angle stays capped at COOP_RESUME_MAX_LEAD_DEG (1.50 deg) with anti-windup.
     mom_ctrl = SubaruCoopSteeringController()
     self.assertEqual(mom_ctrl.update(0.0, 0.0, 0.0, 0.0, True, enabled=True, max_angle=200.0, v_ego=25.0), 0.0)
     pos = mom_ctrl.update(0.0, 0.0, 10.0 + COOP_RESISTANCE_LAG_DEG, COOP_TORQUE_FULL_BLEND, True, enabled=True, max_angle=200.0, v_ego=25.0)
     for meas_r in (10.5, 10.0, 9.5, 9.0, 8.5):
       pos = mom_ctrl.update(0.0, pos, meas_r, 80.0, True, enabled=True, max_angle=200.0, v_ego=25.0)
     carried_rate = mom_ctrl.resume_rate_deg_s
-    self.assertGreater(carried_rate, 4.0)
+    self.assertGreater(carried_rate, 3.0)
     meas_held = 8.5
     rel = mom_ctrl.update(0.0, pos, meas_held, 10.0, True, enabled=True, max_angle=200.0, v_ego=25.0)
     self.assertTrue(mom_ctrl.blending_back)
