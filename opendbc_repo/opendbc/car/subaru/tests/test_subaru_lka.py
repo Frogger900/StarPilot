@@ -1124,6 +1124,8 @@ class TestSubaruLka(unittest.TestCase):
     out_unlatched = update_cs(cruise_on=1, soft_disable=1)
     self.assertFalse(out_unlatched.cruiseState.available)
     self.assertTrue(cs_obj.cruise_soft_disable)
+    self.assertTrue(out_unlatched.carFaultedNonCritical)
+    self.assertFalse(out_unlatched.accFaulted)
 
     # Normal recovery while latched preserves LKA mode without calling _sync_subaru_lateral_mode.
     cs_obj.aol_latched = True
@@ -1134,12 +1136,17 @@ class TestSubaruLka(unittest.TestCase):
     self.assertTrue(out_latched_pause.cruiseState.available)
     self.assertTrue(cs_obj.lka_armed)
     self.assertIsNone(cs_obj.prev_cam_lkas_toggle)
+    self.assertTrue(out_latched_pause.carFaultedNonCritical)
+    self.assertFalse(out_latched_pause.accFaulted)
     out_resumed = update_cs(cruise_on=1, soft_disable=0, lkas_dash=0)
     self.assertTrue(out_resumed.cruiseState.available)
     self.assertTrue(cs_obj.lka_armed)
     self.assertEqual(list(out_resumed.buttonEvents), [])
+    self.assertFalse(out_resumed.carFaultedNonCritical)
     out_main_off = update_cs(cruise_on=0, soft_disable=1)
     self.assertFalse(out_main_off.cruiseState.available)
+    self.assertTrue(out_main_off.carFaultedNonCritical)
+    self.assertFalse(out_main_off.accFaulted)
 
 
 if __name__ == '__main__':

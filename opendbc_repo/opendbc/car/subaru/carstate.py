@@ -228,6 +228,8 @@ class CarState(CarStateBase):
     soft_disable = False
     if self.CP.carFingerprint in FROGGER_ANGLE_SIBLINGS | {CAR.SUBARU_LEGACY_2025}:
       soft_disable = cp_cam.vl["ES_DashStatus"].get("Cruise_Soft_Disable", 0) != 0
+      if not self.CP.openpilotLongitudinalControl:
+        ret.carFaultedNonCritical = soft_disable
     self.cruise_soft_disable = soft_disable
 
     if self.CP.carFingerprint in (CAR.SUBARU_CROSSTREK_2025, CAR.SUBARU_IMPREZA_2025, CAR.SUBARU_LEGACY_2025,

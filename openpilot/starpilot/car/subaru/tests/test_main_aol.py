@@ -526,6 +526,132 @@ def test_subaru_unlatched_comma_screen_alert_across_frogger_siblings():
   assert d_lka.AM.current_alert.alert_type == "subaruAolUnlatched/warning"
 
 
+def test_subaru_soft_disable_comma_screen_alert():
+  import time
+  from unittest.mock import Mock
+  from opendbc.car.subaru.values import CAR, FROGGER_ANGLE_SIBLINGS
+  from openpilot.cereal import log, messaging
+  from openpilot.common.params import Params
+  from openpilot.selfdrive.selfdrived.alertmanager import AlertManager
+  from openpilot.selfdrive.selfdrived.events import Events, Priority as AlertPriority
+  from openpilot.selfdrive.selfdrived.selfdrived import SelfdriveD
+  from openpilot.starpilot.controllers.mode_actions import SwitchbackCooldown
+
+  now = time.monotonic_ns()
+  names = ('deviceState', 'carControl', 'longitudinalPlan', 'starpilotLongitudinalPlan', 'modelV2', 'slcState')
+  data = {name: getattr(messaging.new_message(name), name) for name in names}
+  Gear = structs.CarState.GearShifter
+
+  class _Sm:
+    def __init__(self):
+      self.frame = 1
+      self.seen = dict.fromkeys(names, True)
+      self.valid = dict.fromkeys(names, True)
+      self.alive = dict.fromkeys(names, True)
+      self.logMonoTime = dict.fromkeys(names, now)
+      self.recv_time = dict.fromkeys(names, now / 1e9)
+
+    def __getitem__(self, key):
+      return data[key]
+
+  def _make_drive(fingerprint: str, *, green_wheel_active: bool = True, lanes_visible: bool = True):
+    drive = SelfdriveD.__new__(SelfdriveD)
+    drive.CP = structs.CarParams(carFingerprint=fingerprint, passive=False, openpilotLongitudinalControl=False)
+    drive.enabled = False
+    drive.personality = log.LongitudinalPersonality.standard
+    drive.is_metric = False
+    drive.events = Events()
+    drive.AM = AlertManager()
+    drive.params = Mock(spec=Params, get=lambda _k: None)
+    drive.switchback_capable = False
+    drive.switchback_setting_ns = now
+    drive.switchback_cooldown_ns = 0
+    drive.switchback_cooldown = SwitchbackCooldown()
+    drive.aol_axis_decision = AxisDecision()
+    drive.aol_fault_reason = 'none'
+    drive.radar_recovery_enabled = False
+    drive.legacy_2025_green_wheel_active = green_wheel_active
+    drive.subaru_unlatched_drive_ticks = 0
+    drive.aol_settings = AolSettings(True, 0., 0, 0, (0, 0, 0), (0, 0, 0), lka_enabled=False)
+    drive.aol_last_intent = SimpleNamespace(settingsQualified=True, allowedLatch=True, lateralArmed=False)
+    vars(drive)['state_machine'] = SimpleNamespace(current_alert_types=[], soft_disable_timer=0)
+    vars(drive)['sm'] = _Sm()
+    data['carControl'].hudControl.lanesVisible = lanes_visible
+    data['carControl'].hudControl.visualAlert = structs.CarControl.HUDControl.VisualAlert.none
+    data['carControl'].hudControl.audibleAlert = structs.CarControl.HUDControl.AudibleAlert.none
+    return drive
+
+  def _step(drive, cs, count=1):
+    for _ in range(count):
+      drive.sm.frame += 1
+      drive.update_alerts(cs)
+
+  for fingerprint in sorted(FROGGER_ANGLE_SIBLINGS | {CAR.SUBARU_LEGACY_2025}):
+    # Drive & Manumatic: immediate alert on tick 1 when mid-drive latched (allowedLatch=True).
+    for gear in (Gear.drive, Gear.manumatic):
+      drive = _make_drive(fingerprint, green_wheel_active=True, lanes_visible=True)
+      cs = state()
+      cs.gearShifter = gear
+      cs.cruiseState.available = True
+      cs.carFaultedNonCritical = True
+      _step(drive, cs, 1)
+      alert = drive.AM.current_alert
+      assert alert.alert_type == "subaruSoftDisable/warning"
+      assert alert.alert_text_1 == "EyeSight Temporarily Disabled"
+      assert alert.alert_text_2 == "No restart needed — resumes automatically"
+      assert alert.audible_alert == log.SelfdriveState.AudibleAlert.none
+      assert alert.visual_alert == structs.CarControl.HUDControl.VisualAlert.none
+      assert alert.priority == AlertPriority.LOW
+
+      # Clears immediately on tick 1 when soft disable ends.
+      cs.carFaultedNonCritical = False
+      _step(drive, cs, 1)
+      assert drive.AM.current_alert.alert_type != "subaruSoftDisable/warning"
+
+    # Cold/unlatched with cruiseState.available=True: soft disable wins and keeps unlatched debounce at 0.
+    drive_u = _make_drive(fingerprint, green_wheel_active=False, lanes_visible=False)
+    drive_u.aol_last_intent.allowedLatch = False
+    cs_u = state()
+    cs_u.gearShifter = Gear.drive
+    cs_u.cruiseState.available = True
+    cs_u.carFaultedNonCritical = True
+    _step(drive_u, cs_u, 45)
+    assert drive_u.AM.current_alert.alert_type == "subaruSoftDisable/warning"
+    assert drive_u.subaru_unlatched_drive_ticks == 0
+
+    # Cold start with cruiseState.available=False (before Cruise Main can latch) still displays soft disable.
+    drive_c = _make_drive(fingerprint, green_wheel_active=False, lanes_visible=False)
+    drive_c.aol_last_intent.allowedLatch = False
+    cs_c = state()
+    cs_c.gearShifter = Gear.drive
+    cs_c.cruiseState.available = False
+    cs_c.carFaultedNonCritical = True
+    _step(drive_c, cs_c, 1)
+    assert drive_c.AM.current_alert.alert_type == "subaruSoftDisable/warning"
+
+    # Suppressed in Park, Reverse, passive=True, openpilotLongitudinalControl=True, and fault/inhibit states.
+    for setup_fn in (
+      lambda d, s: setattr(s, 'gearShifter', Gear.park),
+      lambda d, s: setattr(s, 'gearShifter', Gear.reverse),
+      lambda d, s: setattr(d.CP, 'passive', True),
+      lambda d, s: setattr(d.CP, 'openpilotLongitudinalControl', True),
+      lambda d, s: setattr(s, 'accFaulted', True),
+      lambda d, s: setattr(s, 'steerFaultPermanent', True),
+      lambda d, s: setattr(s, 'doorOpen', True),
+      lambda d, s: setattr(s, 'seatbeltUnlatched', True),
+      lambda d, s: setattr(s, 'canValid', False),
+      lambda d, s: setattr(s, 'canTimeout', True),
+    ):
+      d_sup = _make_drive(fingerprint)
+      cs_sup = state()
+      cs_sup.gearShifter = Gear.drive
+      cs_sup.cruiseState.available = True
+      cs_sup.carFaultedNonCritical = True
+      setup_fn(d_sup, cs_sup)
+      _step(d_sup, cs_sup, 5)
+      assert d_sup.AM.current_alert.alert_type != "subaruSoftDisable/warning"
+
+
 def test_legacy_2025_mid_drive_soft_disable_pauses_without_unlatching_and_preserves_transport():
   from opendbc.car.subaru.carstate import CarState
   from opendbc.car.subaru.interface import CarInterface

@@ -1548,6 +1548,7 @@ class SelfdriveD:
         CS.cruiseState.available and not CS.cruiseState.enabled and not self.enabled and
         CS.gearShifter in (car.CarState.GearShifter.drive, car.CarState.GearShifter.manumatic) and
         not CS.steerFaultTemporary and not CS.steerFaultPermanent and not CS.accFaulted and
+        not CS.carFaultedNonCritical and
         not CS.doorOpen and not CS.seatbeltUnlatched and
         not manual_lateral_off and
         intent is not None and intent.settingsQualified and
@@ -1574,6 +1575,31 @@ class SelfdriveD:
         self.subaru_unlatched_drive_ticks = 0
         clear_event_types.add("subaruAolUnlatched")
         self.AM.alerts.pop("subaruAolUnlatched/warning", None)
+      soft_disable_active = bool(
+        not self.CP.passive and
+        not self.CP.openpilotLongitudinalControl and
+        CS.canValid and not CS.canTimeout and
+        CS.carFaultedNonCritical and not CS.accFaulted and not CS.steerFaultPermanent and
+        not CS.doorOpen and not CS.seatbeltUnlatched and
+        CS.gearShifter in (car.CarState.GearShifter.drive, car.CarState.GearShifter.manumatic)
+      )
+      if soft_disable_active:
+        soft_alert = Alert(
+          "EyeSight Temporarily Disabled",
+          "No restart needed — resumes automatically",
+          log.SelfdriveState.AlertStatus.userPrompt,
+          log.SelfdriveState.AlertSize.mid,
+          AlertPriority.LOW,
+          car.CarControl.HUDControl.VisualAlert.none,
+          log.SelfdriveState.AudibleAlert.none,
+          0.2,
+        )
+        soft_alert.alert_type = "subaruSoftDisable/warning"
+        soft_alert.event_type = "subaruSoftDisable"
+        alerts.append(soft_alert)
+      else:
+        clear_event_types.add("subaruSoftDisable")
+        self.AM.alerts.pop("subaruSoftDisable/warning", None)
     if self.CP.carFingerprint in SUBARU_LKA_CARS:
       if self.CP.passive:
         clear_event_types.add("lkaHandsOnWheel")
