@@ -127,16 +127,16 @@ class TestSubaruLka(unittest.TestCase):
     self.assertEqual(hud['LKAS_Dash_State'], 1)
     self.assertEqual(hud['LKAS_Left_Line_Visible'], 3)
 
-    # Opposing driver torque <= 175 stays active; > 175 overrides LKA nudge, then clears handoff and re-engages below 110 at <= 25 deg/s.
-    state.out.steeringTorque = 150.0
+    # Opposing driver torque <= 230 stays active; > 230 overrides LKA nudge, then clears handoff and re-engages below 120 at <= 25 deg/s.
+    state.out.steeringTorque = 210.0
     step(controller, command, state)
     _, decoded = step(controller, command, state)
     self.assertEqual(decoded['LKAS_Request'], 1)
-    state.out.steeringTorque = 180.0
+    state.out.steeringTorque = 240.0
     step(controller, command, state)
     _, decoded = step(controller, command, state)
     self.assertEqual(decoded['LKAS_Request'], 0)
-    state.out.steeringTorque = 105.0
+    state.out.steeringTorque = 115.0
     state.out.steeringRateDeg = 20.0
     _, decoded = step(controller, command, state)
     self.assertEqual(decoded['LKAS_Request'], 0)
@@ -647,7 +647,7 @@ class TestSubaruLka(unittest.TestCase):
     hud = _step_to_hud(controller, command, state)
     self.assertEqual(hud['LKAS_Left_Line_Visible'], 1)
 
-    # In LKA nudge mode, same-direction (assisting) torque > 175 overrides equally to opposing torque.
+    # In LKA nudge mode, same-direction (assisting) torque > 230 overrides equally to opposing torque.
     state.lka_armed = True
     command.latActive = True
     command.actuators.steeringAngleDeg = -8.0
@@ -656,17 +656,17 @@ class TestSubaruLka(unittest.TestCase):
     state.out.steeringTorque = 0.0
     _, decoded = step(controller, command, state)
     self.assertEqual(decoded['LKAS_Request'], 1)
-    state.out.steeringTorque = -150.0
+    state.out.steeringTorque = -210.0
     step(controller, command, state)
     _, decoded = step(controller, command, state)
     self.assertEqual(decoded['LKAS_Request'], 1)
-    state.out.steeringTorque = -180.0
+    state.out.steeringTorque = -240.0
     step(controller, command, state)
     _, decoded = step(controller, command, state)
     self.assertEqual(decoded['LKAS_Request'], 0)
 
     # Pre-latched curve-holding assisting torque (-175) allows outside-line LKA nudge;
-    # pushing >235 total or opposing >175 still overrides cleanly.
+    # pushing >265 total or opposing >230 still overrides cleanly.
     command.latActive = False
     command.hudControl.leftLaneDepart = False
     state.out.steeringAngleDeg = -10.0
@@ -682,7 +682,7 @@ class TestSubaruLka(unittest.TestCase):
     self.assertEqual(decoded['LKAS_Request'], 1)
     _, decoded = step(controller, command, state)
     self.assertEqual(decoded['LKAS_Request'], 1)
-    state.out.steeringTorque = -240.0
+    state.out.steeringTorque = -270.0
     step(controller, command, state)
     _, decoded = step(controller, command, state)
     self.assertEqual(decoded['LKAS_Request'], 0)
@@ -870,8 +870,8 @@ class TestSubaruLka(unittest.TestCase):
     command.hudControl.leftLaneDepart = True
     command.actuators.steeringAngleDeg = -8.0
 
-    # Raised blind-spot override ceiling: 210 CAN stays active (LKAS_Request == 1), 250 CAN overrides to 0.
-    state.out.steeringTorque = 210.0
+    # Raised blind-spot override ceiling: 260 CAN stays active (LKAS_Request == 1), 285 CAN overrides to 0.
+    state.out.steeringTorque = 260.0
     for _ in range(4):
       _, decoded = step(controller, command, state)
     self.assertEqual(decoded['LKAS_Request'], 1)
@@ -881,7 +881,7 @@ class TestSubaruLka(unittest.TestCase):
     hud = _step_to_hud(controller, command, state)
     self.assertEqual(hud['LKAS_Left_Line_Visible'], 3)
 
-    state.out.steeringTorque = 250.0
+    state.out.steeringTorque = 285.0
     step(controller, command, state)
     _, decoded = step(controller, command, state)
     self.assertEqual(decoded['LKAS_Request'], 0)
@@ -933,6 +933,134 @@ class TestSubaruLka(unittest.TestCase):
           self.assertTrue(safety.safety_tx_hook(pair.TestSubaruGen2AnglePair.packet(steer)),
                           f"Panda rejected BSD LKA frame at v={v_mps} step={step_i} out={decoded['LKAS_Output']}")
           angle = decoded['LKAS_Output']
+    finally:
+      safety.set_alternative_experience(0)
+      safety.set_safety_hooks(structs.CarParams.SafetyModel.noOutput, 0)
+      safety.init_tests()
+
+  def test_lka_pillow_lead_cap_elastic_yield_and_panda_safety(self):
+    # 1. Active assist pillow lead cap keeps hands-off output <= 0.70 deg ahead of measured wheel angle
+    #    even when Layer 1 asks for a large 10 deg correction at 20 mph or 65 mph.
+    for v_mps in (9.0, 29.0):
+      _, c_cap, cmd_cap, st_cap = setup_controller(CAR.SUBARU_LEGACY_2025)
+      st_cap.lka_armed = True
+      st_cap.out.cruiseState.available = True
+      st_cap.out.gearShifter = structs.CarState.GearShifter.drive
+      st_cap.out.standstill = False
+      st_cap.out.vEgo = v_mps
+      st_cap.out.vEgoRaw = v_mps
+      st_cap.out.steeringAngleDeg = 0.0
+      st_cap.out.steeringRateDeg = 0.0
+      st_cap.out.steeringTorque = 0.0
+      cmd_cap.enabled = False
+      cmd_cap.latActive = True
+      cmd_cap.hudControl.leftLaneDepart = True
+      cmd_cap.actuators.steeringAngleDeg = -10.0
+      for _ in range(40):
+        _, decoded = step(c_cap, cmd_cap, st_cap)
+      self.assertEqual(decoded['LKAS_Request'], 1)
+      self.assertEqual(decoded['SET_3'], 2)
+      self.assertLessEqual(abs(decoded['LKAS_Output'] - st_cap.out.steeringAngleDeg), 0.71,
+                           f"Pillow cap exceeded at v={v_mps}: {decoded['LKAS_Output']}")
+
+    # 2. Elastic cushion + smooth outward yield behind driver hands (no hard snap at 180 CAN).
+    _, c_y, cmd_y, st_y = setup_controller(CAR.SUBARU_LEGACY_2025)
+    st_y.lka_armed = True
+    st_y.out.cruiseState.available = True
+    st_y.out.gearShifter = structs.CarState.GearShifter.drive
+    st_y.out.standstill = False
+    st_y.out.vEgo = 20.0
+    st_y.out.vEgoRaw = 20.0
+    st_y.out.steeringAngleDeg = 0.0
+    st_y.out.steeringRateDeg = 0.0
+    st_y.out.steeringTorque = 0.0
+    cmd_y.enabled = False
+    cmd_y.latActive = True
+    cmd_y.hudControl.leftLaneDepart = True
+    cmd_y.actuators.steeringAngleDeg = -8.0
+    for _ in range(30):
+      _, decoded = step(c_y, cmd_y, st_y)
+    wall_cmd = decoded['LKAS_Output']
+    self.assertLess(wall_cmd, -0.30)
+
+    # Driver presses outward (positive CAN torque = 180, pulling wheel to +1.8 deg).
+    # Command stays active (LKAS_Request == 1) and yields smoothly outward behind hands.
+    st_y.out.steeringTorque = 180.0
+    st_y.out.steeringAngleDeg = 1.8
+    saw_yielding = False
+    for _ in range(15):
+      _, decoded = step(c_y, cmd_y, st_y)
+      if c_y.lka_steer.yielding:
+        saw_yielding = True
+    self.assertEqual(decoded['LKAS_Request'], 1)
+    self.assertTrue(saw_yielding)
+    self.assertGreater(decoded['LKAS_Output'], wall_cmd)
+    self.assertLess(decoded['LKAS_Output'], st_y.out.steeringAngleDeg)
+
+    # 3. Real Panda libsafety verification for normal pillow assist + outward elastic yield across 5..35 m/s.
+    cp, _, _, _ = setup_controller(CAR.SUBARU_LEGACY_2025)
+    packer, frames = pair.TestSubaruGen2AnglePair.sources(CAR.SUBARU_LEGACY_2025, cruise=True, speed=72.0)
+    safety = libsafety_py.libsafety
+    safety.set_alternative_experience(0)
+    safety.set_safety_hooks(cp.safetyConfigs[0].safetyModel.raw, cp.safetyConfigs[0].safetyParam)
+    safety.init_tests()
+    safety.set_timer(1_000_000)
+    try:
+      required = {0x40, 0x119, 0x11A, 0x13A, 0x13C, 0x222, 0x321}
+      for f in frames:
+        if f[0] in required:
+          self.assertTrue(safety.safety_rx_hook(pair.TestSubaruGen2AnglePair.packet(f)))
+      safety.safety_tick()
+      self.assertTrue(safety.get_controls_allowed())
+
+      tick_idx = 0
+      for v_mps in (5.0, 15.0, 25.0, 35.0):
+        safety.set_alternative_experience(0)
+        safety.set_safety_hooks(cp.safetyConfigs[0].safetyModel.raw, cp.safetyConfigs[0].safetyParam)
+        safety.init_tests()
+        safety.set_timer(1_000_000)
+        for f in frames:
+          if f[0] in required:
+            self.assertTrue(safety.safety_rx_hook(pair.TestSubaruGen2AnglePair.packet(f)))
+        safety.safety_tick()
+        self.assertTrue(safety.get_controls_allowed())
+
+        _, c_p, cmd_p, st_p = setup_controller(CAR.SUBARU_LEGACY_2025)
+        c_p.apply_angle_last = 0.0
+        st_p.lka_armed = True
+        st_p.out.cruiseState.available = True
+        st_p.out.gearShifter = structs.CarState.GearShifter.drive
+        st_p.out.standstill = False
+        st_p.out.vEgo = v_mps
+        st_p.out.vEgoRaw = v_mps
+        st_p.out.steeringRateDeg = 0.0
+        cmd_p.enabled = False
+        cmd_p.latActive = True
+        cmd_p.hudControl.leftLaneDepart = True
+        meas = 0.0
+        wheel_spd_kph = v_mps * 3.6
+        for step_i in range(40):
+          tick_idx = step_i + 1
+          safety.set_timer(1_000_000 + tick_idx * 20_000)
+          spd_msg = packer.make_can_msg('Wheel_Speeds', 1, {'FL': wheel_spd_kph, 'FR': wheel_spd_kph,
+                                                            'RL': wheel_spd_kph, 'RR': wheel_spd_kph})
+          meas_msg = packer.make_can_msg('Steering_2', 0, {'Steering_Angle': meas})
+          self.assertTrue(safety.safety_rx_hook(pair.TestSubaruGen2AnglePair.packet(spd_msg)))
+          self.assertTrue(safety.safety_rx_hook(pair.TestSubaruGen2AnglePair.packet(meas_msg)))
+          st_p.out.steeringAngleDeg = meas
+          if step_i < 20:
+            st_p.out.steeringTorque = 0.0
+            cmd_p.actuators.steeringAngleDeg = meas - 8.0
+          else:
+            # Driver pushes outward across the pillow wall to trigger LKA_YIELD_ANGLE_LIMITS
+            st_p.out.steeringTorque = 190.0
+            meas = min(4.0, meas + 0.15)
+            cmd_p.actuators.steeringAngleDeg = -8.0
+          steer, decoded = step(c_p, cmd_p, st_p)
+          self.assertTrue(safety.safety_tx_hook(pair.TestSubaruGen2AnglePair.packet(steer)),
+                          f"Panda rejected LKA pillow/yield frame at v={v_mps} step={step_i} out={decoded['LKAS_Output']}")
+          if step_i < 20:
+            meas = decoded['LKAS_Output']
     finally:
       safety.set_alternative_experience(0)
       safety.set_safety_hooks(structs.CarParams.SafetyModel.noOutput, 0)

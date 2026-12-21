@@ -12,6 +12,7 @@ from opendbc.car.subaru.coop_steering import (COOP_OVERRIDE_TORQUE_HIGH_LEGACY, 
                                               COOP_TORQUE_DEADZONE,
                                               SubaruCoopSteeringController, selected as subaru_coop_selected)
 from opendbc.car.subaru.jacobw_angle import MAX_ANGLE as JACOBW_MAX_ANGLE, filter_angle as jacobw_filter_angle, limit_angle as jacobw_limit_angle
+from opendbc.car.subaru.lka_steering import LKA_REENGAGE_MAX_STEER_RATE, SubaruLkaSteeringController
 from opendbc.car.subaru.stock_aol import qualified as subaru_aol_qualified
 from opendbc.car.subaru.values import CAR, FROGGER_ANGLE_SIBLINGS, SUBARU_LKA_CARS, DBC, GLOBAL_ES_ADDR, CanBus, CarControllerParams, SubaruFlags
 from opendbc.car.vehicle_model import VehicleModel
@@ -24,25 +25,6 @@ CROSSTREK_ALPHA_ACCEL_RISE_PER_COMMAND = 1.0 * 5 * DT_CTRL
 CROSSTREK_ALPHA_ENGINE_BRAKE_PRESSURE = 70
 GEN2_ANGLE_PORTS = frozenset((CAR.SUBARU_CROSSTREK_2025, CAR.SUBARU_IMPREZA_2025, CAR.SUBARU_LEGACY_2025,
                                CAR.SUBARU_ASCENT_2023, CAR.SUBARU_FORESTER_2022, CAR.SUBARU_OUTBACK_2023))
-
-_LKA_REENGAGE_MAX_STEER_RATE = 25.0
-_LKA_OVERRIDE_TORQUE_HIGH = 175
-_LKA_OVERRIDE_TORQUE_LOW = 110
-_LKA_CURVE_BASE_TORQUE_MAX = 190.0
-_LKA_CURVE_ABS_TORQUE_HIGH = 235.0
-_LKA_ANGLE_LIMITS = AngleSteeringLimits(
-  545,
-  ([0., 5., 15., 35.], [0.24, 0.18, 0.14, 0.09]),  # ~4.1 to 8.6 deg/s smooth LKA nudge onset
-  ([0., 5., 15., 35.], [0.30, 0.22, 0.17, 0.11]),  # smooth unwind back to live wheel angle
-)
-_LKA_BSD_OVERRIDE_TORQUE_HIGH = 245
-_LKA_BSD_OVERRIDE_TORQUE_LOW = 150
-_LKA_BSD_CURVE_ABS_TORQUE_HIGH = 280.0
-_LKA_BSD_ANGLE_LIMITS = AngleSteeringLimits(
-  545,
-  ([0., 5., 15., 35.], [0.34, 0.26, 0.20, 0.12]),  # firmer blind-spot escalation within Panda limits
-  ([0., 5., 15., 35.], [0.40, 0.30, 0.24, 0.13]),
-)
 
 
 class CarController(CarControllerBase):
@@ -79,10 +61,7 @@ class CarController(CarControllerBase):
     self.right_depart_latched = False
     self.angle_driver_override = False
     self.angle_handoff_active = False
-    self.lka_idle_torque = 0.0
-    self.lka_entry_torque = 0.0
-    self.lka_was_nudge = False
-    self.lka_rate_ramp = 0.0
+    self.lka_steer = SubaruLkaSteeringController()
     self.coop_enabled = subaru_coop_selected(CP)
     self.coop_steer = SubaruCoopSteeringController()
     self.VM = VehicleModel(CP) if CP.carFingerprint in GEN2_ANGLE_PORTS else None
@@ -111,31 +90,18 @@ class CarController(CarControllerBase):
       self.angle_handoff_active = False
       return False
     if lka_nudge:
-      if lka_bsd:
-        high, low = (_LKA_BSD_OVERRIDE_TORQUE_HIGH, _LKA_BSD_OVERRIDE_TORQUE_LOW)
-        curve_abs_high = _LKA_BSD_CURVE_ABS_TORQUE_HIGH
-      else:
-        high, low = (_LKA_OVERRIDE_TORQUE_HIGH, _LKA_OVERRIDE_TORQUE_LOW)
-        curve_abs_high = _LKA_CURVE_ABS_TORQUE_HIGH
-      reengage_max_rate = _LKA_REENGAGE_MAX_STEER_RATE
+      high, low, _ = self.lka_steer.override_thresholds(lka_bsd)
+      reengage_max_rate = LKA_REENGAGE_MAX_STEER_RATE
     elif coop_active:
       high, low = ((COOP_OVERRIDE_TORQUE_HIGH_SIBLING, COOP_OVERRIDE_TORQUE_LOW_SIBLING)
                    if self.CP.carFingerprint in FROGGER_ANGLE_SIBLINGS
                    else (COOP_OVERRIDE_TORQUE_HIGH_LEGACY, COOP_OVERRIDE_TORQUE_LOW_LEGACY))
-      curve_abs_high = 0.0
       reengage_max_rate = float(np.interp(CS.out.vEgo, COOP_REENGAGE_MAX_RATE_BP, COOP_REENGAGE_MAX_RATE_V))
     else:
       high, low = (150, 100) if self.CP.carFingerprint in (CAR.SUBARU_CROSSTREK_2025, CAR.SUBARU_IMPREZA_2025) else (200, 150)
-      curve_abs_high = 0.0
       reengage_max_rate = 2.0
     raw_torque = float(CS.out.steeringTorque)
-    assist_base = self.lka_entry_torque if lka_nudge else 0.0
-    if assist_base != 0.0 and raw_torque * assist_base > 0.0:
-      rel_torque = abs(raw_torque - assist_base)
-      # Enforce relative delta against entry curve-hold plus an absolute EPS ceiling.
-      torque = max(rel_torque, abs(raw_torque) - (curve_abs_high - high))
-    else:
-      torque = abs(raw_torque)
+    torque = self.lka_steer.effective_torque(raw_torque, bsd=lka_bsd) if lka_nudge else abs(raw_torque)
     if self.angle_driver_override:
       if torque < low:
         self.angle_driver_override = False
@@ -358,29 +324,17 @@ class CarController(CarControllerBase):
     is_lka_mode = lka_supported and bool(getattr(CS, "lka_armed", False))
     is_lka_nudge = is_lka_mode and bool(CC.latActive)
     angle_target = actuators.steeringAngleDeg
-    if not is_lka_mode:
-      self.lka_idle_torque = 0.0
-      self.lka_entry_torque = 0.0
-      self.lka_was_nudge = False
-    elif not is_lka_nudge:
-      self.lka_idle_torque = 0.92 * self.lka_idle_torque + 0.08 * float(CS.out.steeringTorque)
-      self.lka_entry_torque = 0.0
-      self.lka_was_nudge = False
-    elif not self.lka_was_nudge:
+    if is_lka_nudge:
       if hud_control.leftLaneDepart:
-        nudge_sign = -1.0
+        lka_inward_sign = -1.0
       elif hud_control.rightLaneDepart:
-        nudge_sign = 1.0
+        lka_inward_sign = 1.0
       else:
         angle_delta = float(angle_target - CS.out.steeringAngleDeg)
-        nudge_sign = -1.0 if angle_delta < -0.1 else (1.0 if angle_delta > 0.1 else 0.0)
-      if nudge_sign < 0.0:
-        self.lka_entry_torque = float(np.clip(self.lka_idle_torque, -_LKA_CURVE_BASE_TORQUE_MAX, 0.0))
-      elif nudge_sign > 0.0:
-        self.lka_entry_torque = float(np.clip(self.lka_idle_torque, 0.0, _LKA_CURVE_BASE_TORQUE_MAX))
-      else:
-        self.lka_entry_torque = 0.0
-      self.lka_was_nudge = True
+        lka_inward_sign = -1.0 if angle_delta < -0.1 else (1.0 if angle_delta > 0.1 else 0.0)
+    else:
+      lka_inward_sign = 0.0
+    self.lka_steer.observe_entry(is_lka_mode, is_lka_nudge, CS.out.steeringTorque, lka_inward_sign)
     if self.angle_filter is not None:
       if is_lka_mode:
         if CC.latActive:
@@ -484,34 +438,32 @@ class CarController(CarControllerBase):
           self.ascent_angle_initialized = True
           angle_active = False
         if is_lka_nudge:
-          lka_limits = _LKA_BSD_ANGLE_LIMITS if is_lka_bsd else _LKA_ANGLE_LIMITS
-          raw_angle = apply_std_steer_angle_limits(angle_target, self.apply_angle_last,
-                                                   CS.out.vEgoRaw, CS.out.steeringAngleDeg, angle_active,
-                                                   lka_limits)
-          if angle_active:
-            self.lka_rate_ramp = min(1.0, self.lka_rate_ramp + (0.08 if is_lka_bsd else 0.05))
-            apply_angle = self.apply_angle_last + self.lka_rate_ramp * (raw_angle - self.apply_angle_last)
-          else:
-            self.lka_rate_ramp = 0.0
-            apply_angle = raw_angle
+          apply_angle = self.lka_steer.update(angle_target, self.apply_angle_last,
+                                              CS.out.steeringAngleDeg, CS.out.vEgoRaw,
+                                              CS.out.steeringTorque, angle_active,
+                                              inward_sign=lka_inward_sign, bsd=is_lka_bsd)
         elif self.CP.carFingerprint == CAR.SUBARU_LEGACY_2025:
-          self.lka_rate_ramp = 0.0
+          self.lka_steer.rate_ramp = 0.0
+          self.lka_steer.yielding = False
           apply_angle = apply_std_steer_angle_limits(angle_target, self.apply_angle_last,
                                                      CS.out.vEgoRaw, CS.out.steeringAngleDeg, angle_active,
                                                      self.p.LEGACY_2025_ANGLE_LIMITS)
         elif self.CP.carFingerprint in (CAR.SUBARU_ASCENT_2023, CAR.SUBARU_OUTBACK_2023):
-          self.lka_rate_ramp = 0.0
+          self.lka_steer.rate_ramp = 0.0
+          self.lka_steer.yielding = False
           apply_angle = apply_std_steer_angle_limits(actuators.steeringAngleDeg, self.apply_angle_last,
                                                      CS.out.vEgoRaw, CS.out.steeringAngleDeg, angle_active,
                                                      self.p.FIXED_ANGLE_LIMITS)
         elif self.CP.carFingerprint in (CAR.SUBARU_CROSSTREK_2025, CAR.SUBARU_IMPREZA_2025):
-          self.lka_rate_ramp = 0.0
+          self.lka_steer.rate_ramp = 0.0
+          self.lka_steer.yielding = False
           assert self.VM is not None
           apply_angle, angle_active = jacobw_limit_angle(
             angle_target, self.apply_angle_last, CS.out.vEgo,
             CS.out.steeringAngleDeg, angle_active, self.p, self.VM)
         else:
-          self.lka_rate_ramp = 0.0
+          self.lka_steer.rate_ramp = 0.0
+          self.lka_steer.yielding = False
           assert self.VM is not None
           apply_angle = apply_steer_angle_limits_vm(actuators.steeringAngleDeg, self.apply_angle_last,
                                                     CS.out.vEgoRaw, CS.out.steeringAngleDeg, angle_active,

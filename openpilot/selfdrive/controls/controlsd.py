@@ -28,11 +28,9 @@ from openpilot.selfdrive.controls.lib.drive_helpers import clip_curvature
 from openpilot.selfdrive.controls.lib.highway_correction_gain import HighwayCorrectionGain, read_gain
 from openpilot.selfdrive.controls.lib.lanekeep import (
   DEFAULT_VEHICLE_HALF_WIDTH,
-  LKA_MAX_INWARD_ACCEL_MPS2,
   LaneKeepAlert,
   LaneKeepController,
   _update_line_visibility,
-  compute_lka_guided_curvature,
 )
 from openpilot.selfdrive.controls.lib.latcontrol import LatControl
 from openpilot.selfdrive.controls.lib.latcontrol_torque import LatControlTorque
@@ -246,13 +244,6 @@ class Controls:
     self._prev_cruise_available = False
     self._prev_lka_mode_settings: tuple[bool, bool] | None = None
     self._prev_lkas_button_pressed = False
-    self.lka_entry_curvature = 0.0
-    self.lka_peak_curvature = 0.0
-    self.lka_entry_side = None
-    self.lka_entry_cooldown = 0.0
-    self.lka_parallel_blend = 0.0
-    self.lka_release_blend = 0.0
-    self.lka_was_active = False
     if self.CP.carFingerprint in FROGGER_ANGLE_SIBLINGS | SUBARU_LKA_CARS:
       self._refresh_lka_settings(0, force=True)
     camry_highway_damping = (self.CP.carFingerprint == TOYOTA_CAR.TOYOTA_CAMRY and bool(self.CP.flags & ToyotaFlags.HYBRID) and
@@ -731,33 +722,16 @@ class Controls:
         torque_unit_nm=False,
         left_blindspot=bool(CS.leftBlindspot),
         right_blindspot=bool(CS.rightBlindspot),
+        current_curvature=self.curvature,
       )
     else:
       self.lka.reset(full=not self.lka_armed)
 
     lka_actuating = (not centering_lat_active) and lka_can_run and self.lka.active
     if lka_actuating:
-      cur_lka_side = "right" if (self.lka.desired_curvature < 0.0 or (self.lka.desired_curvature == 0.0 and self.lka.right_line_state == 3)) else "left"
-      if not self.lka_was_active or self.lka_entry_side != cur_lka_side:
-        self.lka_entry_curvature = self.curvature
-        self.lka_peak_curvature = self.curvature
-        self.lka_parallel_blend = 0.0
-        self.lka_release_blend = 0.0
-      self.lka_entry_side = cur_lka_side
-      self.lka_entry_cooldown = 0.0
       CC.latActive = True
-    else:
-      self.lka_entry_cooldown = max(0.0, self.lka_entry_cooldown - DT_CTRL)
-      if self.lka_entry_cooldown <= 0.0:
-        self.lka_parallel_blend = 0.0
-        self.lka_peak_curvature = 0.0
-        self.lka_entry_side = None
-      else:
-        self.lka_parallel_blend *= float(0.25 / (0.25 + DT_CTRL))
-      self.lka_release_blend = 0.0
-      if suppress_centering:
-        CC.latActive = False
-    self.lka_was_active = lka_actuating
+    elif suppress_centering:
+      CC.latActive = False
 
     actuators = CC.actuators
     actuators.longControlState = self.LoC.long_control_state
@@ -953,50 +927,8 @@ class Controls:
       self.lane_centering_controller.reset()
       assist_ready = False
       turn_admitted = False
-      nudge_holding = bool(getattr(self.lka, "nudge_active", False))
-      factor = 0.28 if nudge_holding else 0.38
-      # Strictly one-way, entry-anchored inward nudge without model_v2 curve takeover,
-      # clamped on self.curvature so LKA never pulls outward toward the lane line.
-      nudge_right = (self.lka.desired_curvature > 0.0) or (
-        self.lka.desired_curvature == 0.0 and self.lka.left_line_state == 3
-      )
-      d_dot_cur = float(getattr(self.lka, "_d_dot_left" if nudge_right else "_d_dot_right", 0.0))
-      assist_base = float(getattr(self.lka, "assist_torque_baseline", 0.0))
-      inward_driver_steer = bool(
-        (nudge_right and (CS.steeringTorque <= min(0.0, assist_base) - 55.0 or (assist_base >= 0.0 and CS.steeringPressed and CS.steeringTorque < 0.0))) or
-        (not nudge_right and (CS.steeringTorque >= max(0.0, assist_base) + 55.0 or (assist_base <= 0.0 and CS.steeringPressed and CS.steeringTorque > 0.0)))
-      )
-      guided_curv, updated_anchor = compute_lka_guided_curvature(
-        current_curvature=self.curvature,
-        anchor_curvature=self.lka_entry_curvature,
-        lka_desired_curvature=self.lka.desired_curvature,
-        d_dot=d_dot_cur,
-        v_ego=CS.vEgo,
-        nudge_right=nudge_right,
-        max_inward_accel=float(getattr(self.lka, "inward_accel_cap", LKA_MAX_INWARD_ACCEL_MPS2)),
-        lka_peak_curvature=self.lka_peak_curvature,
-        road_curvature=float(getattr(self.lka, "road_curvature", 0.0)),
-        d_err=float(getattr(self.lka, "active_d_err", 0.0)),
-      )
-      self.lka_entry_curvature = updated_anchor
-      self.lka_peak_curvature = max(self.lka_peak_curvature, guided_curv) if nudge_right else min(self.lka_peak_curvature, guided_curv)
-
-      rel_blend = float(getattr(self, "lka_release_blend", 0.0))
-      if nudge_holding and not inward_driver_steer:
-        rel_blend += float(DT_CTRL / (0.12 + DT_CTRL)) * (0.0 - rel_blend)
-      else:
-        rel_tau = 0.04 if inward_driver_steer else 0.07
-        rel_blend += float(DT_CTRL / (rel_tau + DT_CTRL)) * (1.0 - rel_blend)
-      self.lka_parallel_blend = 0.0
-      self.lka_release_blend = rel_blend
-
-      new_desired_curvature = guided_curv + rel_blend * (self.curvature - guided_curv)
-      new_desired_curvature = max(self.lka_entry_curvature, new_desired_curvature) if nudge_right else min(self.lka_entry_curvature, new_desired_curvature)
-      if inward_driver_steer:
-        new_desired_curvature = self.curvature
-        if suppress_centering:
-          CC.latActive = False
-          self.LaC.reset()
+      factor = 0.28 if self.lka.nudge_active else 0.38
+      new_desired_curvature = self.lka.guided_curvature
     else:
       # Reset desired curvature to current to avoid violating the limits on engage
       if self.sm.valid['lateralManeuverPlan']:

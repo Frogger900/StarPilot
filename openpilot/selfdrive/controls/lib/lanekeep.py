@@ -23,7 +23,6 @@ DEFAULT_CAMERA_OFFSET = 0.04       # meters
 STANDARD_LINE_MARGIN_M = 0.02
 STANDARD_TTC_PROX_M = 0.04
 STANDARD_TTC_THRESH_S = 0.55
-# Single-Line Trigger Thresholds (reduced sensitivity when only one painted line is visible)
 SINGLE_LINE_MARGIN_M = -0.05
 SINGLE_LINE_TTC_PROX_M = 0.02
 POS_CONFIRM_TIME_S = 0.06
@@ -37,95 +36,102 @@ PINCH_HALF_CLEARANCE_MARGIN_M = 0.18
 PINCH_TTC_CLEARANCE_MARGIN_M = 0.10
 ROAD_EDGE_MAX_STD = 0.45
 UNMARKED_EDGE_BUFFER_M = 0.25
-DEFAULT_GRADIENT_WIDTH = 0.30
 
-# Dynamics and Acceleration Limits
-MAX_LAT_ACCEL = 0.40                       # m/s^2 gentle boundary-parallel arrest ceiling
+# Layer 1: Overdamped Parallel-Line Boundary Controller (no opposing-torque push-up)
+LKA_KP_LAT = 0.45                          # s^-2 gentle position gain
+LKA_KD_OUT_LAT = 1.15                      # s^-1 strong outward closing-speed damping (d_dot < 0)
+LKA_KD_IN_LAT = 1.80                       # s^-1 overdamped inward receding damping (d_dot >= 0)
+LKA_MAX_LAT_ACCEL = 0.24                   # m/s^2 soft parallel-to-line arrest ceiling
+LKA_MAX_DELTA_CURV = 0.0018                # 1/m low-speed cap preventing 1/v^2 wheel yank
+LKA_RAIL_HOLD_MIN_LAT_ACCEL = 0.025        # m/s^2 feather-light hold for steady line-riding
+LKA_DEEP_CROSS_START_M = 0.12              # meters over boundary before deep-departure headroom ramps
+LKA_DEEP_CROSS_SPAN_M = 0.18               # depth span over which deep-departure headroom finishes ramping
+LKA_DEEP_CROSS_ACCEL_BONUS = 0.12          # m/s^2 extra headroom up to 0.36 m/s^2 while still drifting out
+LKA_DEEP_CROSS_CURV_BONUS = 0.0010         # 1/m extra curvature cap headroom up to 0.0028 1/m
+LKA_OUTSIDE_CURVE_MAX_LAT_ACCEL = 0.75     # m/s^2 one-way curve rail ceiling when bending away from line
+OUTSIDE_CURVE_RAIL_MIN_CURV = 0.0004       # 1/m minimum geometric bend before curve rail engages
+
+# Blind-Spot Departure Escalation (BSD_RCTA)
+BSD_KP_LAT = 1.20
+BSD_KD_OUT_LAT = 1.60
+BSD_KD_IN_LAT = 1.80
+BSD_MAX_LAT_ACCEL = 0.55
+BSD_MAX_DELTA_CURV = 0.0045
+BSD_TAU_SMOOTH = 0.08
+BSD_TTC_PROX_BONUS_M = 0.05
+
+# Driver Override, Sustained Pillow-Yield Exit & Inward Release
 OVERRIDE_TORQUE_THRESHOLD = 0.5            # Nm (used only when torque_unit_nm=True)
-OVERRIDE_OPPOSING_CAN_TORQUE = 175.0       # Raw CAN torque opposing the nudge (above passive hand drag)
-OVERRIDE_ASSISTING_CAN_TORQUE = 65.0       # Delta CAN torque steering with the nudge / inward recovery
-OVERRIDE_HOLD_CAN_TORQUE = 110.0           # Raw CAN torque keeping override cooldown latched
-OVERRIDE_CONFIRM_TIME_S = 0.05             # 50 ms debounce for CAN torque override
-OVERRIDE_COOLDOWN_S = 1.20                 # Latched cooldown after override to prevent ON-OFF-ON pulsing
-MAX_CURVE_HOLD_BASE_TORQUE = 190.0         # Max pre-departure curve-holding CAN torque baseline
-IDLE_TORQUE_TAU_S = 0.12                   # Smoothing time constant for pre-departure curve-holding torque
-POST_ARREST_STRAIGHTEN_CAN_TORQUE = 95.0   # Deliberate opposing CAN torque releasing hold once drift stops
-POST_ARREST_INWARD_CAN_TORQUE = 55.0       # Inward recovery delta CAN torque releasing hold immediately
-POST_ARREST_CONFIRM_TIME_S = 0.04          # 40 ms debounce for post-arrest release
-POST_ARREST_COOLDOWN_S = 0.50              # Brief cooldown after driver takes over from an arrested drift
-INWARD_PAUSE_COOLDOWN_S = 0.35             # Brief anti-chatter cooldown after driver inward release
-CORNERING_GATE_ANGLE_DEG = 20.0            # degrees (suppress assist at and above 20 deg of wheel turn)
-POST_CORNERING_COOLDOWN_S = 1.5            # seconds to wait after unwinding below cornering angle gate
-MAX_ENTRY_RECEDE_SPEED_MPS = 0.01          # do not start a fresh LKA episode if already receding faster than this
-MAX_DEEP_ENTRY_RECEDE_SPEED_MPS = 0.04     # small vision-jitter tolerance when already deeply over line
-LKA_MAX_INWARD_ACCEL_MPS2 = 0.30           # m/s^2 cap on inward guidance beyond entry anchor (Resting zone)
-LKA_HANDS_OFF_MAX_LAT_ACCEL = 0.22         # m/s^2 soft rail cap when driver hands are off the wheel
-LKA_PUSH_MAX_LAT_ACCEL = 0.46              # m/s^2 firm boundary resistance up to override when pushing outward
-LKA_OUTSIDE_CURVE_MAX_LAT_ACCEL = 0.75     # m/s^2 one-way outside-curve rail ceiling when curving away from line
-OUTSIDE_CURVE_RAIL_MIN_CURV = 0.0004       # 1/m minimum geometric bend before outside-curve rail engages
-LKA_MAX_DELTA_CURV_ZONES = (0.0022, 0.0028, 0.0036)  # 1/m caps preventing 1/v^2 wheel-yank explosion at 15-25 mph
-LKA_DEEP_CROSS_START_M = 0.10              # meters over boundary before progressive deep-departure boost starts
-LKA_DEEP_CROSS_SPAN_M = 0.18               # crossing depth where deep-departure boost reaches full strength
-LKA_DEEP_CROSS_ACCEL_BONUS = 0.18          # m/s^2 extra inward assist when deeply outside line & drifting out
-LKA_DEEP_CROSS_CURV_BONUS = 0.0010         # 1/m extra curvature cap headroom during deep outward departure
-LKA_TORQUE_ZONE_HANDS_OFF = 25.0           # CAN opposing torque ceiling for Zone 1 (Hands-Off)
-LKA_TORQUE_ZONE_RESTING = 85.0             # CAN opposing torque midpoint for Zone 2 (Resting Hands)
-LKA_TORQUE_ZONE_PUSH = 165.0               # CAN opposing torque ceiling for Zone 3 (Pushing Over Line)
-LKA_OPPOSING_TORQUE_TAU_S = 0.12           # EMA time constant on opposing driver torque for adaptive gains
-LKA_KP_LAT_ZONES = (0.65, 0.90, 1.35)      # s^-2 boundary position gain (Hands-Off / Resting / Push)
-LKA_KD_OUT_ZONES = (0.75, 0.95, 1.25)      # s^-1 gentle outward closing-speed damping (d_dot < 0)
-LKA_KD_IN_LAT = 1.50                       # s^-1 strong inward receding damping (d_dot >= 0) preventing bounce
-LKA_KD_LAT_ZONES = LKA_KD_OUT_ZONES        # Alias preserved for external callers
-LKA_RAIL_HOLD_MIN_LAT_ACCEL = 0.04         # m/s^2 feather-light floor inside boundary for steady line-riding
-LKA_RECEDE_TAPER_END_MPS = 0.08            # m/s receding speed where inward guidance finishes tapering to anchor
-LKA_RECEDE_RELEASE_SPEED_MPS = 0.07        # m/s sustained inward speed confirming departure is reversed (hands-on)
-LKA_RECEDE_RELEASE_CONFIRM_S = 0.14        # seconds of sustained inward receding before crisp release (hands-on)
-LKA_RECEDE_RELEASE_PROGRESS_M = 0.03       # meters recovered from episode min-d to reject 20 Hz vision jitter
-LKA_HANDS_OFF_RECEDE_RELEASE_SPEED_MPS = 0.13   # higher inward threshold hands-off so boundary riding stays active
-LKA_HANDS_OFF_RECEDE_RELEASE_CONFIRM_S = 0.18   # confirmation window before dropping hands-off boundary ride
-LKA_HANDS_OFF_RECEDE_RELEASE_PROGRESS_M = 0.05  # recovery distance required to exit hands-off boundary ride
-LKA_RECEDE_RELEASE_MAX_OUTSIDE_M = 0.12    # do not drop LKA recede release while still > 12cm outside line
-LKA_RECEDE_RELEASE_COOLDOWN_S = 1.0        # anti-chatter hold while gliding back inside lane
-LKA_RECEDE_RELEASE_MIN_COOLDOWN_S = 0.25   # minimum debounce before a fresh outward re-drift can re-trigger
-LKA_RECEDE_REDRIFT_SPEED_MPS = -0.08       # outward closing speed that breaks recede-release hold early
-BSD_OVERRIDE_OPPOSING_CAN_TORQUE = 245.0   # raised override threshold when departing toward an occupied blind spot
-BSD_MAX_LAT_ACCEL = 0.60                   # m/s^2 blind-spot departure resistance ceiling
-BSD_MAX_DELTA_CURV = 0.0045                # 1/m blind-spot delta curvature cap
-BSD_KP_LAT = 1.75                          # s^-2 blind-spot boundary gain
-BSD_KD_LAT = 2.00                          # s^-1 blind-spot damping gain
-BSD_TAU_SMOOTH = 0.08                      # faster onset smoothing when departing toward an occupied blind spot
-BSD_TTC_PROX_BONUS_M = 0.05                # earlier proximity trigger margin on an occupied blind-spot side
-APEX_CUT_CURVATURE_THRESH = 0.0015         # 1/m (~667 m curve radius) before apex margin relaxation applies
-APEX_CUT_BUFFER_M = 0.08                   # meters (inside-apex margin reduction without deep line cut)
-APEX_ACTIVE_STEER_CURV_THRESH = 0.0025     # 1/m (radius < 400 m) active inside-apex suppression threshold
-APEX_ACTIVE_STEER_CAN_TORQUE = 75.0        # CAN driver torque into turn suppressing non-BSD inside-apex LKA
-POST_BLINKER_COOLDOWN_S = 2.0              # seconds to wait after turn signal auto-cancels
+OVERRIDE_OPPOSING_CAN_TORQUE = 230.0       # hard breakaway ceiling coordinated with Layer 2 elastic yield
+BSD_OVERRIDE_OPPOSING_CAN_TORQUE = 275.0   # raised breakaway ceiling on occupied blind-spot side
+OVERRIDE_HOLD_CAN_TORQUE = 120.0           # hysteresis torque keeping override cooldown latched
+OVERRIDE_CONFIRM_TIME_S = 0.05
+OVERRIDE_COOLDOWN_S = 1.20
+YIELD_EXIT_CAN_TORQUE = 165.0              # sustained outward push completing elastic yield cleanly
+BSD_YIELD_EXIT_CAN_TORQUE = 220.0
+YIELD_EXIT_TIME_S = 0.55
+BSD_YIELD_EXIT_TIME_S = 0.70
+FAR_CROSS_EXIT_M = -0.55                   # release cleanly once clearly across into adjacent lane
+MAX_CURVE_HOLD_BASE_TORQUE = 190.0
+IDLE_TORQUE_TAU_S = 0.12
+LKA_OPPOSING_TORQUE_TAU_S = 0.12
+POST_ARREST_STRAIGHTEN_CAN_TORQUE = 95.0
+POST_ARREST_INWARD_CAN_TORQUE = 55.0
+POST_ARREST_CONFIRM_TIME_S = 0.04
+POST_ARREST_COOLDOWN_S = 0.50
+INWARD_PAUSE_COOLDOWN_S = 0.35
 
-# Rolling 30-Second Anti-Lazy Hands-Off Timeout (5s visual / 10s bouncy chime / 15s lockout)
+# Cornering, Curve-Apex & Entry Receding Gates
+CORNERING_GATE_ANGLE_DEG = 20.0
+POST_CORNERING_COOLDOWN_S = 1.5
+MAX_ENTRY_RECEDE_SPEED_MPS = 0.01
+MAX_DEEP_ENTRY_RECEDE_SPEED_MPS = 0.04
+APEX_CUT_CURVATURE_THRESH = 0.0015
+APEX_CUT_BUFFER_M = 0.08
+APEX_ACTIVE_STEER_CURV_THRESH = 0.0025
+APEX_ACTIVE_STEER_CAN_TORQUE = 75.0
+POST_BLINKER_COOLDOWN_S = 2.0
+
+# Confirmed Inward Recovery Release
+LKA_RECEDE_RELEASE_SPEED_MPS = 0.08
+LKA_RECEDE_RELEASE_CONFIRM_S = 0.15
+LKA_RECEDE_RELEASE_PROGRESS_M = 0.03
+LKA_RECEDE_RELEASE_MAX_OUTSIDE_M = 0.10
+LKA_HANDS_OFF_RECEDE_RELEASE_SPEED_MPS = 0.15
+LKA_HANDS_OFF_RECEDE_RELEASE_CONFIRM_S = 0.20
+LKA_HANDS_OFF_RECEDE_RELEASE_PROGRESS_M = 0.06
+LKA_HANDS_OFF_RECEDE_RELEASE_MAX_OUTSIDE_M = 0.08
+LKA_RECEDE_RELEASE_COOLDOWN_S = 1.0
+LKA_RECEDE_RELEASE_MIN_COOLDOWN_S = 0.25
+LKA_RECEDE_REDRIFT_SPEED_MPS = -0.08
+NUDGE_RELEASE_HYSTERESIS_M = 0.02
+
+# Rolling 30-Second Anti-Lazy Hands-Off Timeout (5s visual / 10s chime / 15s lockout)
 HANDS_OFF_WINDOW_S = 30.0
 HANDS_OFF_WARN_S = 5.0
 HANDS_OFF_CHIME_S = 10.0
-HANDS_OFF_CHIME_GRACE_S = HANDS_OFF_CHIME_S - HANDS_OFF_WARN_S  # 5.0s grace after 5.0s warning = 10.0s chime
+HANDS_OFF_CHIME_GRACE_S = HANDS_OFF_CHIME_S - HANDS_OFF_WARN_S
 HANDS_OFF_LOCKOUT_S = 15.0
-HANDS_OFF_GRACE_S = HANDS_OFF_LOCKOUT_S - HANDS_OFF_WARN_S  # 10.0s grace after 5.0s warning = 15.0s cutoff
+HANDS_OFF_GRACE_S = HANDS_OFF_LOCKOUT_S - HANDS_OFF_WARN_S
 HANDS_ON_IDLE_CAN_TORQUE = 85.0
 HANDS_ON_ASSISTING_CAN_TORQUE = 115.0
 HANDS_ON_CONFIRM_TIME_S = 0.12
 
-# S-Curve & 20 Hz Vision Velocity Smoothing Filters
-TAU_SMOOTH = 0.24
+# Smoothing & Complementary Velocity Estimation
 TAU_SMOOTH_SLOW = 0.28
 TAU_SMOOTH_FAST = 0.09
 CLOSING_SPEED_SLOW_MPS = 0.12
 CLOSING_SPEED_FAST_MPS = 0.45
 TAU_RELEASE = 0.08
-TAU_OVERRIDE_RELEASE = 0.04
 TAU_VEL = 0.16
+TAU_GEOM_FAST = 0.04
+TAU_GEOM_SLOW = 0.20
+MAX_GEOM_HIGHPASS_MPS = 0.60
+MIN_GEOM_SPAN_M = 8.0
 MAX_D_DOT_MPS = 1.5
 MIN_TTC_CLOSING_SPEED_MPS = 0.25
 TTC_CONFIRM_TIME_S = 0.14
-NUDGE_RELEASE_HYSTERESIS_M = 0.02
-ACTIVE_CURVATURE_EPS = 1.0e-4
+ACTIVE_CURVATURE_EPS = 1.0e-5
 YELLOW_LINE_HOLD_S = 1.05
 LANE_LINE_PROB_THRESHOLD = 0.55
 LANE_LINE_PROB_OFF_THRESHOLD = 0.40
@@ -171,9 +177,16 @@ def _update_recede_cooldown(
   return max(0.0, cooldown - dt), elapsed
 
 
-def _estimate_road_curvature(model_v2, left_line_visible: bool, right_line_visible: bool) -> float:
-  """Estimate geometric road curvature (1/m, +right / -left) from visible laneLines."""
+def _fit_lane_line_geometry(
+  model_v2, left_line_visible: bool, right_line_visible: bool
+) -> tuple[float | None, float | None, float]:
+  """Fit y(x) = c0 + c1*x + c2*x^2 to visible lane lines.
+
+  Returns (slope_left, slope_right, road_curvature). Slopes are only returned when
+  the fitted points span >= MIN_GEOM_SPAN_M so short/synthetic lines fall back cleanly.
+  """
   lane_lines = getattr(model_v2, "laneLines", ())
+  slopes: dict[int, float | None] = {1: None, 2: None}
   curvatures = []
   for idx, vis in ((1, left_line_visible), (2, right_line_visible)):
     if not vis or len(lane_lines) <= idx:
@@ -204,13 +217,17 @@ def _estimate_road_curvature(model_v2, left_line_visible: bool, right_line_visib
     a_mat = np.array([[s0, s1, s2], [s1, s2, s3], [s2, s3, s4]], dtype=float)
     b_vec = np.array([t0, t1, t2], dtype=float)
     try:
-      _, _, c2 = np.linalg.solve(a_mat, b_vec)
+      _, c1, c2 = np.linalg.solve(a_mat, b_vec)
       curv = float(2.0 * c2)
       if math.isfinite(curv):
         curvatures.append(float(np.clip(curv, -0.02, 0.02)))
+      span_x = max(x for x, _ in pts) - min(x for x, _ in pts)
+      if span_x >= MIN_GEOM_SPAN_M and math.isfinite(float(c1)):
+        slopes[idx] = float(np.clip(float(c1), -0.25, 0.25))
     except (ValueError, TypeError, np.linalg.LinAlgError):
       continue
-  return float(sum(curvatures) / len(curvatures)) if curvatures else 0.0
+  road_curv = float(sum(curvatures) / len(curvatures)) if curvatures else 0.0
+  return slopes[1], slopes[2], road_curv
 
 
 def compute_lka_guided_curvature(
@@ -221,23 +238,22 @@ def compute_lka_guided_curvature(
   v_ego: float,
   nudge_right: bool,
   *,
-  max_inward_accel: float = LKA_MAX_INWARD_ACCEL_MPS2,
+  max_inward_accel: float = LKA_MAX_LAT_ACCEL,
   lka_peak_curvature: float | None = None,
   road_curvature: float = 0.0,
   d_err: float = 0.0,
 ) -> tuple[float, float]:
-  """Compute strictly one-way, entry-anchored inward LKA curvature that unwinds its own added angle.
+  """Compute strictly one-way, zero-ratchet, entry-anchored inward LKA curvature.
 
-  Returns (guided_curvature, updated_anchor_curvature):
   - anchor tracks outward steering downward (min in inward coords) so push stays bounded,
     and never climbs inward as LKA steers (preventing cross-lane ratcheting).
-  - outside-curve rail supports gentle outward-line holding strictly in the inward direction
-    when geometric road_curvature curves away from the touched boundary, blending smoothly
-    from anchor_in without snapping across zero.
-  - LKA holds or adds steering while still outside the boundary (d_err > 0.02 and d_dot <= 0.05),
-    unwinds smoothly back toward rail_base_in once recovering, and never pulls outward
-    against additional inward steering applied by the driver (cur_in > lka_peak_in).
+  - outside-curve rail blends smoothly from anchor_in up to LKA_OUTSIDE_CURVE_MAX_LAT_ACCEL
+    strictly in the inward direction when geometric road_curvature curves away from the line.
+  - NO d_err > 0.02 ratchet: once lka_desired_curvature drops toward 0 (car parallel to line),
+    LKA unwinds smoothly back to rail_base_in. Only if the driver actively steers further inward
+    than lka_peak_curvature does 0% outward pull apply.
   """
+  del d_dot  # Parallel-line damping is handled cleanly inside LaneKeepController.
   sign = 1.0 if nudge_right else -1.0
   v2_eff = max(float(v_ego) * float(v_ego), 25.0)
   max_inward_push = max(0.0, float(max_inward_accel)) / v2_eff
@@ -247,25 +263,18 @@ def compute_lka_guided_curvature(
 
   road_in = max(0.0, sign * float(road_curvature))
   max_curve_rail = LKA_OUTSIDE_CURVE_MAX_LAT_ACCEL / v2_eff
-  curve_blend = float(np.clip(float(d_err) / 0.08, 0.0, 1.0)) if d_err > 0.0 else 0.0
-  curve_target_in = min(road_in, max_curve_rail)
-  if road_in >= OUTSIDE_CURVE_RAIL_MIN_CURV and curve_target_in > anchor_in and curve_blend > 0.0:
+  curve_blend = float(np.clip(float(d_err) / 0.06, 0.0, 1.0)) if d_err > 0.0 else 0.0
+  if abs(float(road_curvature)) >= OUTSIDE_CURVE_RAIL_MIN_CURV and road_in > anchor_in and curve_blend > 0.0:
+    curve_target_in = min(road_in, max_curve_rail)
     rail_base_in = anchor_in + curve_blend * min(curve_target_in - anchor_in, max_curve_rail)
   else:
     rail_base_in = anchor_in
 
-  if d_dot > 0.0 and d_err <= 0.02:
-    taper = max(0.0, 1.0 - float(d_dot) / LKA_RECEDE_TAPER_END_MPS)
-  else:
-    taper = 1.0
   lka_inward = max(0.0, sign * float(lka_desired_curvature))
-  inward_push = min(max_inward_push, lka_inward * taper)
-  desired_in = rail_base_in + inward_push
+  desired_in = rail_base_in + min(max_inward_push, lka_inward)
 
   peak_in = anchor_in if lka_peak_curvature is None else max(anchor_in, sign * float(lka_peak_curvature))
   if cur_in > peak_in + 1e-4:
-    cmd_in = max(cur_in, desired_in)
-  elif d_err > 0.02 and d_dot <= 0.05:
     cmd_in = max(cur_in, desired_in)
   else:
     cmd_in = desired_in
@@ -277,23 +286,33 @@ class LaneKeepController:
     self.w_half = half_width
     self.camera_offset = camera_offset
 
-    # State variables
+    # Public outputs
     self.active = False
     self.nudge_active = False
     self.desired_curvature = 0.0
+    self.guided_curvature = 0.0
     self.desired_lat_accel = 0.0
     self.left_line_state = 0   # 0: Off, 1: White, 3: Amber
     self.right_line_state = 0  # 0: Off, 1: White, 3: Amber
     self.alert = LaneKeepAlert.NONE
-
-    # UI Feedback properties
-    self.gradient_opacity = 0.0
-    self.gradient_width = DEFAULT_GRADIENT_WIDTH
+    self.road_curvature = 0.0
+    self.assist_torque_baseline = 0.0
+    self.inward_accel_cap = LKA_MAX_LAT_ACCEL
+    self.active_d_err = 0.0
+    self.bsd_escalation_active = False
 
     # Internal tracking
     self._prev_curvature = 0.0
-    self._prev_d_left = None
-    self._prev_d_right = None
+    self._prev_d_left: float | None = None
+    self._prev_d_right: float | None = None
+    self._d_dot_pos_left = 0.0
+    self._d_dot_pos_right = 0.0
+    self._geom_fast_left = 0.0
+    self._geom_slow_left = 0.0
+    self._geom_fast_right = 0.0
+    self._geom_slow_right = 0.0
+    self._geom_valid_left = False
+    self._geom_valid_right = False
     self._d_dot_left = 0.0
     self._d_dot_right = 0.0
     self._dt_since_model = 0.0
@@ -301,15 +320,15 @@ class LaneKeepController:
     self._ttc_right_timer = 0.0
     self._pos_left_timer = 0.0
     self._pos_right_timer = 0.0
-    self.road_curvature = 0.0
     self._override_confirm_timer = 0.0
+    self._yield_exit_timer = 0.0
     self._straighten_confirm_timer = 0.0
     self._inward_confirm_timer = 0.0
     self._override_cooldown_left = 0.0
     self._override_cooldown_right = 0.0
     self._left_yellow_hold = 0.0
     self._right_yellow_hold = 0.0
-    self._nudge_side = None
+    self._nudge_side: str | None = None
     self._episode_timer = 0.0
     self._recede_confirm_timer = 0.0
     self._episode_min_d: float | None = None
@@ -334,11 +353,11 @@ class LaneKeepController:
     self._right_line_on_timer = 0.0
     self._idle_torque = 0.0
     self._prev_candidate_side: str | None = None
-    self.assist_torque_baseline = 0.0
     self._opposing_torque_filt = 0.0
-    self.inward_accel_cap = LKA_MAX_INWARD_ACCEL_MPS2
-    self.active_d_err = 0.0
-    self.bsd_escalation_active = False
+    self._entry_curvature = 0.0
+    self._peak_curvature = 0.0
+    self._entry_side: str | None = None
+    self._was_active = False
 
   def _clear_hands_off_tracking(self):
     self._window_samples.clear()
@@ -376,19 +395,93 @@ class LaneKeepController:
     if self._window_active_dt < 1e-9:
       self._window_active_dt = 0.0
 
+  def _update_side_velocity(
+    self,
+    *,
+    visible: bool,
+    d: float,
+    geom_vel: float | None,
+    dt_m: float,
+    side: str,
+  ) -> None:
+    alpha_pos = float(dt_m / (TAU_VEL + dt_m))
+    alpha_gf = float(dt_m / (TAU_GEOM_FAST + dt_m))
+    alpha_gs = float(dt_m / (TAU_GEOM_SLOW + dt_m))
+    prev_d = self._prev_d_left if side == "left" else self._prev_d_right
+    d_dot_pos = self._d_dot_pos_left if side == "left" else self._d_dot_pos_right
+    gf = self._geom_fast_left if side == "left" else self._geom_fast_right
+    gs = self._geom_slow_left if side == "left" else self._geom_slow_right
+    g_valid = self._geom_valid_left if side == "left" else self._geom_valid_right
+
+    if not visible:
+      prev_d = None
+      d_dot_pos = 0.0
+      gf = 0.0
+      gs = 0.0
+      g_valid = False
+      d_dot_eff = 0.0
+    else:
+      if prev_d is not None:
+        raw_d = float(np.clip((d - prev_d) / dt_m, -MAX_D_DOT_MPS, MAX_D_DOT_MPS))
+        d_dot_pos = (1.0 - alpha_pos) * d_dot_pos + alpha_pos * raw_d
+      prev_d = d
+      if geom_vel is not None:
+        gv = float(np.clip(geom_vel, -MAX_D_DOT_MPS, MAX_D_DOT_MPS))
+        if not g_valid:
+          gf = gv
+          gs = gv
+          g_valid = True
+        else:
+          gf = (1.0 - alpha_gf) * gf + alpha_gf * gv
+          gs = (1.0 - alpha_gs) * gs + alpha_gs * gv
+        highpass = float(np.clip(gf - gs, -MAX_GEOM_HIGHPASS_MPS, MAX_GEOM_HIGHPASS_MPS))
+        d_dot_eff = float(np.clip(d_dot_pos + highpass, -MAX_D_DOT_MPS, MAX_D_DOT_MPS))
+      else:
+        gf = 0.0
+        gs = 0.0
+        g_valid = False
+        d_dot_eff = float(d_dot_pos)
+
+    if side == "left":
+      self._prev_d_left = prev_d
+      self._d_dot_pos_left = d_dot_pos
+      self._geom_fast_left = gf
+      self._geom_slow_left = gs
+      self._geom_valid_left = g_valid
+      self._d_dot_left = d_dot_eff
+    else:
+      self._prev_d_right = prev_d
+      self._d_dot_pos_right = d_dot_pos
+      self._geom_fast_right = gf
+      self._geom_slow_right = gs
+      self._geom_valid_right = g_valid
+      self._d_dot_right = d_dot_eff
+
   def reset(self, full: bool = False):
     self.active = False
     self.nudge_active = False
     self.desired_curvature = 0.0
+    self.guided_curvature = 0.0
     self.desired_lat_accel = 0.0
     self.left_line_state = 0
     self.right_line_state = 0
     self.alert = LaneKeepAlert.NONE
-    self.gradient_opacity = 0.0
-    self.gradient_width = DEFAULT_GRADIENT_WIDTH
+    self.road_curvature = 0.0
+    self.assist_torque_baseline = 0.0
+    self.inward_accel_cap = LKA_MAX_LAT_ACCEL
+    self.active_d_err = 0.0
+    self.bsd_escalation_active = False
     self._prev_curvature = 0.0
     self._prev_d_left = None
     self._prev_d_right = None
+    self._d_dot_pos_left = 0.0
+    self._d_dot_pos_right = 0.0
+    self._geom_fast_left = 0.0
+    self._geom_slow_left = 0.0
+    self._geom_fast_right = 0.0
+    self._geom_slow_right = 0.0
+    self._geom_valid_left = False
+    self._geom_valid_right = False
     self._d_dot_left = 0.0
     self._d_dot_right = 0.0
     self._dt_since_model = 0.0
@@ -396,8 +489,8 @@ class LaneKeepController:
     self._ttc_right_timer = 0.0
     self._pos_left_timer = 0.0
     self._pos_right_timer = 0.0
-    self.road_curvature = 0.0
     self._override_confirm_timer = 0.0
+    self._yield_exit_timer = 0.0
     self._straighten_confirm_timer = 0.0
     self._inward_confirm_timer = 0.0
     self._override_cooldown_left = 0.0
@@ -407,12 +500,19 @@ class LaneKeepController:
     self._nudge_side = None
     self._episode_timer = 0.0
     self._recede_confirm_timer = 0.0
-    self._episode_min_d: float | None = None
+    self._episode_min_d = None
     self._recede_cooldown_left = 0.0
     self._recede_cooldown_right = 0.0
     self._recede_elapsed_left = 0.0
     self._recede_elapsed_right = 0.0
     self._clear_hands_off_tracking()
+    self._idle_torque = 0.0
+    self._prev_candidate_side = None
+    self._opposing_torque_filt = 0.0
+    self._entry_curvature = 0.0
+    self._peak_curvature = 0.0
+    self._entry_side = None
+    self._was_active = False
     if full:
       self._speed_armed = False
       self._blinker_cooldown_left = 0.0
@@ -422,13 +522,6 @@ class LaneKeepController:
       self._right_line_vis = None
       self._left_line_on_timer = 0.0
       self._right_line_on_timer = 0.0
-    self._idle_torque = 0.0
-    self._prev_candidate_side = None
-    self.assist_torque_baseline = 0.0
-    self._opposing_torque_filt = 0.0
-    self.inward_accel_cap = LKA_MAX_INWARD_ACCEL_MPS2
-    self.active_d_err = 0.0
-    self.bsd_escalation_active = False
 
   def update(
     self,
@@ -448,61 +541,50 @@ class LaneKeepController:
     torque_unit_nm: bool = False,
     left_blindspot: bool = False,
     right_blindspot: bool = False,
+    current_curvature: float | None = None,
   ):
-    """
-    Core painted-line Lane Keep Assist cycle executed at controls rate (100 Hz / DT_CTRL).
+    """Run one 100 Hz Layer-1 parallel-line boundary LKA update.
+
     Openpilot curvature sign convention:
       +curvature (> 0) = RIGHT turn (negative steeringAngleDeg)
       -curvature (< 0) = LEFT turn  (positive steeringAngleDeg)
     """
-    # 1. Master enable check
-    if not enabled:
+    if not enabled or lat_active:
       self.reset()
       return
 
-    # 2. Hierarchy Check: If active centering (MADS/AOL) is driving, LKA yields full authority
-    if lat_active:
-      self.reset()
-      return
-
-    # 3. Operating Speed Window with Hysteresis
     v_activate = min_activation_speed_mph * CV.MPH_TO_MS
     v_deactivate = max(v_activate - (4.0 * CV.MPH_TO_MS), 12.0 * CV.MPH_TO_MS)
-
     if not self._speed_armed:
       if v_ego >= v_activate:
         self._speed_armed = True
-    else:
-      if v_ego < v_deactivate:
-        self._speed_armed = False
-
+    elif v_ego < v_deactivate:
+      self._speed_armed = False
     if not self._speed_armed:
       self.reset()
       return
 
-    # 4. Turn Signal Handlers & Cooldown Timers (BSD keeps an occupied blind-spot side protected)
+    # Turn signal suppression (occupied blind-spot side stays protected)
     any_blinker = bool(left_blinker or right_blinker)
     if any_blinker:
       self._blinker_cooldown_left = POST_BLINKER_COOLDOWN_S
       self._blinker_cooldown_right = POST_BLINKER_COOLDOWN_S
     else:
-      if self._blinker_cooldown_left > 0.0:
-        self._blinker_cooldown_left = max(0.0, self._blinker_cooldown_left - dt)
-      if self._blinker_cooldown_right > 0.0:
-        self._blinker_cooldown_right = max(0.0, self._blinker_cooldown_right - dt)
+      self._blinker_cooldown_left = max(0.0, self._blinker_cooldown_left - dt)
+      self._blinker_cooldown_right = max(0.0, self._blinker_cooldown_right - dt)
     blinker_suppressed = any_blinker or (self._blinker_cooldown_left > 0.0) or (self._blinker_cooldown_right > 0.0)
     left_blinker_suppressed = blinker_suppressed and not (bool(left_blinker) and bool(left_blindspot))
     right_blinker_suppressed = blinker_suppressed and not (bool(right_blinker) and bool(right_blindspot))
     all_blinkers_suppressed = left_blinker_suppressed and right_blinker_suppressed
 
-    # 5. Cornering Suppression Gate (Physical wheel turned >= 20 deg + 1.5s unwind cooldown)
+    # Cornering suppression gate (>= 20 deg + 1.5s unwind cooldown)
     if abs(steering_angle_deg) >= CORNERING_GATE_ANGLE_DEG:
       self._cornering_cooldown = POST_CORNERING_COOLDOWN_S
     elif self._cornering_cooldown > 0.0:
       self._cornering_cooldown = max(0.0, self._cornering_cooldown - dt)
     steer_suppressed = (abs(steering_angle_deg) >= CORNERING_GATE_ANGLE_DEG) or (self._cornering_cooldown > 0.0)
 
-    # 6. Extract Painted Lane-Line & Road-Edge Vision Data
+    # Lane line & road edge perception
     left_prob = float(model_v2.laneLineProbs[1]) if len(model_v2.laneLineProbs) > 1 else 0.0
     right_prob = float(model_v2.laneLineProbs[2]) if len(model_v2.laneLineProbs) > 2 else 0.0
     lane_stds = getattr(model_v2, "laneLineStds", ())
@@ -529,13 +611,10 @@ class LaneKeepController:
       else (right_prob >= TRIGGER_LINE_PROB_MIN and right_std <= TRIGGER_LINE_STD_MAX)
     )
 
-    # 7. Painted-Line Thresholds (standard when both lines visible; reduced sensitivity on single-line roads)
     both_lines_visible = left_line_visible and right_line_visible
     offset_m = float(np.clip(line_offset_in, -MAX_LINE_OFFSET_IN, MAX_LINE_OFFSET_IN)) * INCH_TO_M
     d_thresh = (STANDARD_LINE_MARGIN_M if both_lines_visible else SINGLE_LINE_MARGIN_M) + offset_m
     ttc_line_prox = STANDARD_TTC_PROX_M if both_lines_visible else SINGLE_LINE_TTC_PROX_M
-    ttc_thresh = STANDARD_TTC_THRESH_S
-    self.gradient_width = DEFAULT_GRADIENT_WIDTH
 
     left_y = float(model_v2.laneLines[1].y[0]) if len(model_v2.laneLines) > 1 and len(model_v2.laneLines[1].y) > 0 else -1.8
     right_y = float(model_v2.laneLines[2].y[0]) if len(model_v2.laneLines) > 2 and len(model_v2.laneLines[2].y) > 0 else 1.8
@@ -543,55 +622,40 @@ class LaneKeepController:
     road_edges = getattr(model_v2, "roadEdges", ())
     road_edge_stds = getattr(model_v2, "roadEdgeStds", ())
     left_edge_visible = (
-      len(road_edge_stds) > 0 and
-      len(road_edges) > 0 and
-      len(road_edges[0].y) > 0 and
+      len(road_edge_stds) > 0 and len(road_edges) > 0 and len(road_edges[0].y) > 0 and
       float(road_edge_stds[0]) <= ROAD_EDGE_MAX_STD
     )
     right_edge_visible = (
-      len(road_edge_stds) > 1 and
-      len(road_edges) > 1 and
-      len(road_edges[1].y) > 0 and
+      len(road_edge_stds) > 1 and len(road_edges) > 1 and len(road_edges[1].y) > 0 and
       float(road_edge_stds[1]) <= ROAD_EDGE_MAX_STD
     )
     left_edge_y = float(road_edges[0].y[0]) if left_edge_visible else -1.8
     right_edge_y = float(road_edges[1].y[0]) if right_edge_visible else 1.8
 
-    # Distance from tire outer edges to painted lane lines (and buffered physical road edges)
     d_left = -left_y - (self.w_half + self.camera_offset)
     d_right = right_y - (self.w_half - self.camera_offset)
     d_left_edge = -left_edge_y - (self.w_half + self.camera_offset) - UNMARKED_EDGE_BUFFER_M
     d_right_edge = right_edge_y - (self.w_half - self.camera_offset) - UNMARKED_EDGE_BUFFER_M
 
-    # Lateral velocities updated strictly on 20 Hz modelV2 frames with EMA filtering
-    # (prevents 5x derivative spikes from differentiating 20 Hz vision at 100 Hz DT_CTRL)
+    # Zero-lag complementary lateral velocity updated strictly on 20 Hz modelV2 frames
     self._dt_since_model += max(0.0, dt)
     if model_updated and self._dt_since_model > 0.0:
       dt_m = max(self._dt_since_model, 1e-3)
       self._dt_since_model = 0.0
-      alpha_v = float(dt_m / (TAU_VEL + dt_m))
-
-      if left_line_visible:
-        if self._prev_d_left is not None:
-          raw_dl = float(np.clip((d_left - self._prev_d_left) / dt_m, -MAX_D_DOT_MPS, MAX_D_DOT_MPS))
-          self._d_dot_left = (1.0 - alpha_v) * self._d_dot_left + alpha_v * raw_dl
-        self._prev_d_left = d_left
-      else:
-        self._prev_d_left = None
-        self._d_dot_left = 0.0
-
-      if right_line_visible:
-        if self._prev_d_right is not None:
-          raw_dr = float(np.clip((d_right - self._prev_d_right) / dt_m, -MAX_D_DOT_MPS, MAX_D_DOT_MPS))
-          self._d_dot_right = (1.0 - alpha_v) * self._d_dot_right + alpha_v * raw_dr
-        self._prev_d_right = d_right
-      else:
-        self._prev_d_right = None
-        self._d_dot_right = 0.0
-
-      self.road_curvature = _estimate_road_curvature(model_v2, left_line_visible, right_line_visible)
+      slope_left, slope_right, self.road_curvature = _fit_lane_line_geometry(
+        model_v2, left_line_visible, right_line_visible
+      )
+      geom_vel_left = (-float(v_ego) * slope_left) if slope_left is not None else None
+      geom_vel_right = (float(v_ego) * slope_right) if slope_right is not None else None
+      self._update_side_velocity(visible=left_line_visible, d=d_left, geom_vel=geom_vel_left, dt_m=dt_m, side="left")
+      self._update_side_velocity(visible=right_line_visible, d=d_right, geom_vel=geom_vel_right, dt_m=dt_m, side="right")
 
     if all_blinkers_suppressed:
+      self._d_dot_pos_left = 0.0
+      self._d_dot_pos_right = 0.0
+      self._geom_fast_left = self._geom_slow_left = 0.0
+      self._geom_fast_right = self._geom_slow_right = 0.0
+      self._geom_valid_left = self._geom_valid_right = False
       self._d_dot_left = 0.0
       self._d_dot_right = 0.0
       self._prev_d_left = d_left if left_line_visible else None
@@ -600,11 +664,10 @@ class LaneKeepController:
     d_dot_left = self._d_dot_left
     d_dot_right = self._d_dot_right
 
-    # Time-To-Cross (TTC) for painted lines
     ttc_left = max(0.0, d_left) / abs(d_dot_left) if d_dot_left < -MIN_TTC_CLOSING_SPEED_MPS else 99.0
     ttc_right = max(0.0, d_right) / abs(d_dot_right) if d_dot_right < -MIN_TTC_CLOSING_SPEED_MPS else 99.0
 
-    # Curve Apex Allowance using geometric lane-line curvature (+road_curv = right curve, -road_curv = left curve)
+    # Curve apex allowance & narrow-lane pinch guard
     road_curv = self.road_curvature
     left_inside_curve = road_curv < -APEX_CUT_CURVATURE_THRESH
     right_inside_curve = road_curv > APEX_CUT_CURVATURE_THRESH
@@ -623,7 +686,6 @@ class LaneKeepController:
       steering_torque < -APEX_ACTIVE_STEER_CAN_TORQUE
     )
     if left_line_visible and right_line_visible:
-      # Narrow-lane pinch guard: reject implausibly pinched lanes (< 2.45m) and avoid lane-center triggers
       lane_width = right_y - left_y
       half_clearance = 0.5 * (d_left + d_right)
       if lane_width < MIN_VALID_LANE_WIDTH_M:
@@ -637,49 +699,32 @@ class LaneKeepController:
         ttc_prox_left = min(ttc_prox_left, max(0.0, (half_clearance - PINCH_TTC_CLEARANCE_MARGIN_M) - d_thresh_left))
         ttc_prox_right = min(ttc_prox_right, max(0.0, (half_clearance - PINCH_TTC_CLEARANCE_MARGIN_M) - d_thresh_right))
     elif left_line_visible and right_edge_visible:
-      # Single-line narrow-road pinch guard using right road edge when right painted line is absent
       half_clearance = 0.5 * (d_left + d_right_edge)
       d_thresh_left = min(d_thresh_left, max(-0.06, half_clearance - PINCH_HALF_CLEARANCE_MARGIN_M))
       ttc_prox_left = min(ttc_prox_left, max(0.0, (half_clearance - PINCH_TTC_CLEARANCE_MARGIN_M) - d_thresh_left))
     elif right_line_visible and left_edge_visible:
-      # Single-line narrow-road pinch guard using left road edge when left painted line is absent
       half_clearance = 0.5 * (d_left_edge + d_right)
       d_thresh_right = min(d_thresh_right, max(-0.06, half_clearance - PINCH_HALF_CLEARANCE_MARGIN_M))
       ttc_prox_right = min(ttc_prox_right, max(0.0, (half_clearance - PINCH_TTC_CLEARANCE_MARGIN_M) - d_thresh_right))
 
-    # Proximity-gated & debounced TTC / position triggers (with extra blind-spot approach margin on occupied sides)
     eff_ttc_prox_left = ttc_prox_left + (BSD_TTC_PROX_BONUS_M if left_blindspot else 0.0)
     eff_ttc_prox_right = ttc_prox_right + (BSD_TTC_PROX_BONUS_M if right_blindspot else 0.0)
     left_eligible = left_line_visible and left_trigger_quality and not steer_suppressed and not left_blinker_suppressed and not left_apex_suppressed
     right_eligible = right_line_visible and right_trigger_quality and not steer_suppressed and not right_blinker_suppressed and not right_apex_suppressed
 
-    if left_eligible and d_left < (d_thresh_left + eff_ttc_prox_left) and ttc_left < ttc_thresh:
-      self._ttc_left_timer += dt
-    else:
-      self._ttc_left_timer = 0.0
-
-    if right_eligible and d_right < (d_thresh_right + eff_ttc_prox_right) and ttc_right < ttc_thresh:
-      self._ttc_right_timer += dt
-    else:
-      self._ttc_right_timer = 0.0
+    self._ttc_left_timer = (self._ttc_left_timer + dt) if (left_eligible and d_left < (d_thresh_left + eff_ttc_prox_left) and ttc_left < STANDARD_TTC_THRESH_S) else 0.0
+    self._ttc_right_timer = (self._ttc_right_timer + dt) if (right_eligible and d_right < (d_thresh_right + eff_ttc_prox_right) and ttc_right < STANDARD_TTC_THRESH_S) else 0.0
 
     if left_eligible and d_left < d_thresh_left:
-      if d_left < (d_thresh_left - POS_IMMEDIATE_CROSS_M) or left_blindspot:
-        self._pos_left_timer = POS_CONFIRM_TIME_S
-      else:
-        self._pos_left_timer += dt
+      self._pos_left_timer = POS_CONFIRM_TIME_S if (d_left < (d_thresh_left - POS_IMMEDIATE_CROSS_M) or left_blindspot) else (self._pos_left_timer + dt)
     else:
       self._pos_left_timer = 0.0
-
     if right_eligible and d_right < d_thresh_right:
-      if d_right < (d_thresh_right - POS_IMMEDIATE_CROSS_M) or right_blindspot:
-        self._pos_right_timer = POS_CONFIRM_TIME_S
-      else:
-        self._pos_right_timer += dt
+      self._pos_right_timer = POS_CONFIRM_TIME_S if (d_right < (d_thresh_right - POS_IMMEDIATE_CROSS_M) or right_blindspot) else (self._pos_right_timer + dt)
     else:
       self._pos_right_timer = 0.0
 
-    hands_off_rail = (not torque_unit_nm) and (self._opposing_torque_filt < 35.0)
+    hands_off_rail = (not torque_unit_nm) and (self._opposing_torque_filt < 35.0) and (not steering_pressed)
     hyst_base = 0.04 if hands_off_rail else NUDGE_RELEASE_HYSTERESIS_M
     hyst_d_dot_limit = 0.06 if hands_off_rail else 0.03
     left_hyst = hyst_base if (self._nudge_side == "left" and d_dot_left < hyst_d_dot_limit) else 0.0
@@ -699,47 +744,41 @@ class LaneKeepController:
        (d_right < d_thresh_right + sustain_margin_right and d_dot_right < sustain_recede_cap))
     )
 
-    # 8. Candidate Trigger Detection (Left vs. Right painted lane lines before override cooldown gating)
-    # Require the vehicle not to be already receding strongly back into the lane on initial entry.
     left_recede_cap = MAX_DEEP_ENTRY_RECEDE_SPEED_MPS if d_left < (d_thresh_left - POS_IMMEDIATE_CROSS_M) else MAX_ENTRY_RECEDE_SPEED_MPS
     right_recede_cap = MAX_DEEP_ENTRY_RECEDE_SPEED_MPS if d_right < (d_thresh_right - POS_IMMEDIATE_CROSS_M) else MAX_ENTRY_RECEDE_SPEED_MPS
     left_entry_allowed = (self._nudge_side == "left") or (d_dot_left < left_recede_cap)
     right_entry_allowed = (self._nudge_side == "right") or (d_dot_right < right_recede_cap)
+
     raw_trigger_left_line = (
-      left_eligible and
-      left_entry_allowed and
+      left_eligible and left_entry_allowed and
       ((self._nudge_side == "left" and d_left < (d_thresh_left + left_hyst)) or
        self._pos_left_timer >= POS_CONFIRM_TIME_S - 1e-6 or
        self._ttc_left_timer >= TTC_CONFIRM_TIME_S or
        sustain_left_line)
     )
-
     raw_trigger_right_line = (
-      right_eligible and
-      right_entry_allowed and
+      right_eligible and right_entry_allowed and
       ((self._nudge_side == "right" and d_right < (d_thresh_right + right_hyst)) or
        self._pos_right_timer >= POS_CONFIRM_TIME_S - 1e-6 or
        self._ttc_right_timer >= TTC_CONFIRM_TIME_S or
        sustain_right_line)
     )
 
-    # 9. Directional Driver Override, Latched Cooldown & Hands-On Detection
+    # Override & recede cooldown tracking
     if self._override_cooldown_left > 0.0:
       holding_left = (abs(steering_torque) > 0.35) if torque_unit_nm else (steering_torque > OVERRIDE_HOLD_CAN_TORQUE)
-      left_returned_safe = (not left_line_visible or d_left > d_thresh_left + 0.12)
       if holding_left:
         self._override_cooldown_left = max(self._override_cooldown_left - dt, 0.35)
-      elif left_returned_safe:
+      elif not left_line_visible or d_left > d_thresh_left + 0.12:
         self._override_cooldown_left = 0.0
       else:
         self._override_cooldown_left = max(0.0, self._override_cooldown_left - dt)
 
     if self._override_cooldown_right > 0.0:
       holding_right = (abs(steering_torque) > 0.35) if torque_unit_nm else (steering_torque < -OVERRIDE_HOLD_CAN_TORQUE)
-      right_returned_safe = (not right_line_visible or d_right > d_thresh_right + 0.12)
       if holding_right:
         self._override_cooldown_right = max(self._override_cooldown_right - dt, 0.35)
-      elif right_returned_safe:
+      elif not right_line_visible or d_right > d_thresh_right + 0.12:
         self._override_cooldown_right = 0.0
       else:
         self._override_cooldown_right = max(0.0, self._override_cooldown_right - dt)
@@ -787,35 +826,44 @@ class LaneKeepController:
       alpha_opp = float(dt / (LKA_OPPOSING_TORQUE_TAU_S + dt))
       self._opposing_torque_filt = (1.0 - alpha_opp) * self._opposing_torque_filt + alpha_opp * raw_opposing
 
+    # Driver override: hard ceiling, sustained pillow-yield exit, far-cross exit, inward pause
     opposing_override_thresh = BSD_OVERRIDE_OPPOSING_CAN_TORQUE if bsd_active_side else OVERRIDE_OPPOSING_CAN_TORQUE
+    yield_exit_thresh = BSD_YIELD_EXIT_CAN_TORQUE if bsd_active_side else YIELD_EXIT_CAN_TORQUE
+    yield_exit_time = BSD_YIELD_EXIT_TIME_S if bsd_active_side else YIELD_EXIT_TIME_S
+    far_cross_exit = (
+      (candidate_side == "left" and left_line_visible and d_left < FAR_CROSS_EXIT_M) or
+      (candidate_side == "right" and right_line_visible and d_right < FAR_CROSS_EXIT_M)
+    )
     post_arrest_release = False
     inward_pause = False
     if torque_unit_nm:
       self._override_confirm_timer = 0.0
+      self._yield_exit_timer = 0.0
       self._straighten_confirm_timer = 0.0
       self._inward_confirm_timer = 0.0
-      driver_override = steering_pressed or abs(steering_torque) > OVERRIDE_TORQUE_THRESHOLD
+      driver_override = steering_pressed or abs(steering_torque) > OVERRIDE_TORQUE_THRESHOLD or far_cross_exit
     else:
-      # Positive CAN steeringTorque = driver pushing LEFT; negative = driver pushing RIGHT.
-      # Assisting / inward release compares against any curve-holding baseline latched before
-      # departure so steady understeer torque into a turn doesn't block LKA, while straights
-      # still yield at 55-65 CAN units and opposing pushes still override at 175 CAN units
-      # (raised to 245 CAN when departing toward an occupied blind spot).
       if candidate_side == "left":
         torque_exceeded = steering_torque > opposing_override_thresh
+        yield_pushing = steering_torque >= yield_exit_thresh
       elif candidate_side == "right":
         torque_exceeded = steering_torque < -opposing_override_thresh
+        yield_pushing = steering_torque <= -yield_exit_thresh
       else:
         torque_exceeded = steering_pressed or abs(steering_torque) > opposing_override_thresh
+        yield_pushing = False
 
       self._override_confirm_timer = (self._override_confirm_timer + dt) if torque_exceeded else 0.0
+      self._yield_exit_timer = (self._yield_exit_timer + dt) if (self.active and yield_pushing) else 0.0
       if candidate_side is not None:
-        driver_override = self._override_confirm_timer >= OVERRIDE_CONFIRM_TIME_S
+        driver_override = (
+          self._override_confirm_timer >= OVERRIDE_CONFIRM_TIME_S or
+          self._yield_exit_timer >= yield_exit_time - 1e-6 or
+          far_cross_exit
+        )
       else:
         driver_override = torque_exceeded
 
-      # Inward recovery steering pauses assist with a brief anti-chatter cooldown so releasing resumes cleanly;
-      # light opposing straightening pressure releases with brief cooldown once outward drift has been arrested.
       if not driver_override and candidate_side is not None:
         left_inward = (candidate_side == "left" and steering_torque < min(0.0, assist_base) - POST_ARREST_INWARD_CAN_TORQUE)
         right_inward = (candidate_side == "right" and steering_torque > max(0.0, assist_base) + POST_ARREST_INWARD_CAN_TORQUE)
@@ -823,14 +871,12 @@ class LaneKeepController:
         inward_pause = self._inward_confirm_timer >= POST_ARREST_CONFIRM_TIME_S
         if not inward_pause and self.active:
           left_straighten = (
-            self._episode_timer >= 0.15 and
-            candidate_side == "left" and
+            self._episode_timer >= 0.15 and candidate_side == "left" and
             (d_dot_left >= 0.08 or (d_left >= d_thresh_left - 0.02 and d_dot_left >= -0.005)) and
             steering_torque > POST_ARREST_STRAIGHTEN_CAN_TORQUE
           )
           right_straighten = (
-            self._episode_timer >= 0.15 and
-            candidate_side == "right" and
+            self._episode_timer >= 0.15 and candidate_side == "right" and
             (d_dot_right >= 0.08 or (d_right >= d_thresh_right - 0.02 and d_dot_right >= -0.005)) and
             steering_torque < -POST_ARREST_STRAIGHTEN_CAN_TORQUE
           )
@@ -845,6 +891,7 @@ class LaneKeepController:
         self._straighten_confirm_timer = 0.0
 
     if driver_override:
+      self._yield_exit_timer = 0.0
       if candidate_side == "left":
         self._override_cooldown_left = OVERRIDE_COOLDOWN_S
       elif candidate_side == "right":
@@ -860,9 +907,8 @@ class LaneKeepController:
       elif candidate_side == "right":
         self._override_cooldown_right = max(self._override_cooldown_right, INWARD_PAUSE_COOLDOWN_S)
 
-    # Confirm actual driver hands-on steering torque (distinct from passive wheel inertia while EPS moves,
-    # and never satisfied merely by coasting back through lane center hands-off).
-    if (driver_override and candidate_side is not None) or post_arrest_release:
+    # Hands-on confirmation resets rolling 30s escalation unconditionally
+    if (driver_override and candidate_side is not None and not far_cross_exit) or post_arrest_release:
       self._hands_on_confirm_timer = 0.0
       driver_hands_on = True
     else:
@@ -875,10 +921,7 @@ class LaneKeepController:
           (candidate_side == "left" and steering_torque <= -HANDS_ON_ASSISTING_CAN_TORQUE) or
           (candidate_side == "right" and steering_torque >= HANDS_ON_ASSISTING_CAN_TORQUE)
         )
-      if hands_torque:
-        self._hands_on_confirm_timer += dt
-      else:
-        self._hands_on_confirm_timer = 0.0
+      self._hands_on_confirm_timer = (self._hands_on_confirm_timer + dt) if hands_torque else 0.0
       driver_hands_on = self._hands_on_confirm_timer >= HANDS_ON_CONFIRM_TIME_S
 
     if driver_hands_on:
@@ -887,24 +930,12 @@ class LaneKeepController:
     trigger_left_line = raw_trigger_left_line and (self._override_cooldown_left <= 0.0) and (self._recede_cooldown_left <= 0.0)
     trigger_right_line = raw_trigger_right_line and (self._override_cooldown_right <= 0.0) and (self._recede_cooldown_right <= 0.0)
 
-    # 10. Compute Drift-Stopping Boundary Guidance (3-zone torque-adaptive & asymmetrically damped rail)
-    target_curvature = 0.0
-    is_left_nudge = False
-    is_right_nudge = False
-    self.active_d_err = 0.0
+    # Overdamped parallel-line control law
     v2_eff = max(v_ego * v_ego, 25.0)
-
     if bsd_active_side:
-      kp_lat, kd_out, accel_cap, curv_cap = BSD_KP_LAT, BSD_KD_LAT, BSD_MAX_LAT_ACCEL, BSD_MAX_DELTA_CURV
-    elif torque_unit_nm:
-      kp_lat, kd_out, accel_cap, curv_cap = LKA_KP_LAT_ZONES[1], LKA_KD_OUT_ZONES[1], LKA_MAX_INWARD_ACCEL_MPS2, LKA_MAX_DELTA_CURV_ZONES[1]
+      kp_lat, kd_out, kd_in, accel_cap, curv_cap = BSD_KP_LAT, BSD_KD_OUT_LAT, BSD_KD_IN_LAT, BSD_MAX_LAT_ACCEL, BSD_MAX_DELTA_CURV
     else:
-      zone_bps = (LKA_TORQUE_ZONE_HANDS_OFF, LKA_TORQUE_ZONE_RESTING, LKA_TORQUE_ZONE_PUSH)
-      kp_lat = float(np.interp(self._opposing_torque_filt, zone_bps, LKA_KP_LAT_ZONES))
-      kd_out = float(np.interp(self._opposing_torque_filt, zone_bps, LKA_KD_OUT_ZONES))
-      accel_cap = float(np.interp(self._opposing_torque_filt, zone_bps,
-                                  (LKA_HANDS_OFF_MAX_LAT_ACCEL, LKA_MAX_INWARD_ACCEL_MPS2, LKA_PUSH_MAX_LAT_ACCEL)))
-      curv_cap = float(np.interp(self._opposing_torque_filt, zone_bps, LKA_MAX_DELTA_CURV_ZONES))
+      kp_lat, kd_out, kd_in, accel_cap, curv_cap = LKA_KP_LAT, LKA_KD_OUT_LAT, LKA_KD_IN_LAT, LKA_MAX_LAT_ACCEL, LKA_MAX_DELTA_CURV
     eff_accel_cap = min(accel_cap, curv_cap * v2_eff)
     self.inward_accel_cap = eff_accel_cap
 
@@ -916,11 +947,12 @@ class LaneKeepController:
       elif trigger_right_line:
         active_nudge_side = "right"
 
-    is_hands_off = (not torque_unit_nm) and (not bsd_active_side) and (self._opposing_torque_filt < 35.0)
+    is_hands_off = (not torque_unit_nm) and (not bsd_active_side) and (self._opposing_torque_filt < 35.0) and (not steering_pressed)
     recede_speed = LKA_HANDS_OFF_RECEDE_RELEASE_SPEED_MPS if is_hands_off else LKA_RECEDE_RELEASE_SPEED_MPS
     recede_confirm = LKA_HANDS_OFF_RECEDE_RELEASE_CONFIRM_S if is_hands_off else LKA_RECEDE_RELEASE_CONFIRM_S
     recede_progress = LKA_HANDS_OFF_RECEDE_RELEASE_PROGRESS_M if is_hands_off else LKA_RECEDE_RELEASE_PROGRESS_M
-    near_thresh_recede_speed = 0.10 if is_hands_off else 0.05
+    recede_max_outside = LKA_HANDS_OFF_RECEDE_RELEASE_MAX_OUTSIDE_M if is_hands_off else LKA_RECEDE_RELEASE_MAX_OUTSIDE_M
+    near_thresh_recede_speed = 0.12 if is_hands_off else 0.06
 
     if active_nudge_side is not None and self._nudge_side == active_nudge_side:
       cur_d = d_left if active_nudge_side == "left" else d_right
@@ -937,7 +969,7 @@ class LaneKeepController:
       if (
         self._recede_confirm_timer >= recede_confirm - 1e-6 and
         (cur_d - self._episode_min_d) >= recede_progress and
-        cur_d >= cur_d_thresh - LKA_RECEDE_RELEASE_MAX_OUTSIDE_M
+        cur_d >= cur_d_thresh - recede_max_outside
       ) or (
         self._episode_timer >= 0.15 and
         cur_d_dot >= near_thresh_recede_speed and
@@ -960,85 +992,62 @@ class LaneKeepController:
       self._episode_min_d = None
       self._recede_confirm_timer = 0.0
 
+    target_curvature = 0.0
+    is_left_nudge = False
+    is_right_nudge = False
+    self.active_d_err = 0.0
     active_d_dot = 0.0
-    if not driver_override and not post_arrest_release and not inward_pause and not recede_release:
-      if trigger_left_line:
-        is_left_nudge = True
-        active_d_dot = d_dot_left
-        if not self._lockout:
-          d_lim = d_thresh_left + left_hyst
-          sustain_err = min(0.02, (d_thresh_left + sustain_margin_left) - d_left) if sustain_left_line else 0.0
-          d_err = max(0.0, d_lim - d_left, sustain_err)
-          self.active_d_err = max(0.0, d_thresh_left - d_left)
-          if not bsd_active_side and self.active_d_err > LKA_DEEP_CROSS_START_M and active_d_dot < -0.05:
-            deep_frac = float(np.clip((self.active_d_err - LKA_DEEP_CROSS_START_M) / LKA_DEEP_CROSS_SPAN_M, 0.0, 1.0))
-            boosted_accel = min(LKA_PUSH_MAX_LAT_ACCEL, accel_cap + deep_frac * LKA_DEEP_CROSS_ACCEL_BONUS)
-            boosted_curv = curv_cap + deep_frac * LKA_DEEP_CROSS_CURV_BONUS
-            eff_accel_cap = min(boosted_accel, boosted_curv * v2_eff)
-            self.inward_accel_cap = eff_accel_cap
-          kd = kd_out if d_dot_left < 0.0 else LKA_KD_IN_LAT
-          raw_lat = kp_lat * d_err - kd * d_dot_left
-          rail_hold_lat = min(LKA_RAIL_HOLD_MIN_LAT_ACCEL, max(0.0, (d_lim - d_left) / 0.10) * LKA_RAIL_HOLD_MIN_LAT_ACCEL)
-          cmd_lat = min(eff_accel_cap, max(rail_hold_lat, raw_lat))
-          # Positive curvature turns RIGHT away from left lane line
-          target_curvature = float(cmd_lat / v2_eff)
-      elif trigger_right_line:
-        is_right_nudge = True
-        active_d_dot = d_dot_right
-        if not self._lockout:
-          d_lim = d_thresh_right + right_hyst
-          sustain_err = min(0.02, (d_thresh_right + sustain_margin_right) - d_right) if sustain_right_line else 0.0
-          d_err = max(0.0, d_lim - d_right, sustain_err)
-          self.active_d_err = max(0.0, d_thresh_right - d_right)
-          if not bsd_active_side and self.active_d_err > LKA_DEEP_CROSS_START_M and active_d_dot < -0.05:
-            deep_frac = float(np.clip((self.active_d_err - LKA_DEEP_CROSS_START_M) / LKA_DEEP_CROSS_SPAN_M, 0.0, 1.0))
-            boosted_accel = min(LKA_PUSH_MAX_LAT_ACCEL, accel_cap + deep_frac * LKA_DEEP_CROSS_ACCEL_BONUS)
-            boosted_curv = curv_cap + deep_frac * LKA_DEEP_CROSS_CURV_BONUS
-            eff_accel_cap = min(boosted_accel, boosted_curv * v2_eff)
-            self.inward_accel_cap = eff_accel_cap
-          kd = kd_out if d_dot_right < 0.0 else LKA_KD_IN_LAT
-          raw_lat = kp_lat * d_err - kd * d_dot_right
-          rail_hold_lat = min(LKA_RAIL_HOLD_MIN_LAT_ACCEL, max(0.0, (d_lim - d_right) / 0.10) * LKA_RAIL_HOLD_MIN_LAT_ACCEL)
-          cmd_lat = min(eff_accel_cap, max(rail_hold_lat, raw_lat))
-          # Negative curvature turns LEFT away from right lane line
-          target_curvature = -float(cmd_lat / v2_eff)
+
+    if not driver_override and not post_arrest_release and not inward_pause and not recede_release and active_nudge_side is not None and not self._lockout:
+      is_left_nudge = active_nudge_side == "left"
+      is_right_nudge = active_nudge_side == "right"
+      cur_d = d_left if is_left_nudge else d_right
+      cur_d_thresh = d_thresh_left if is_left_nudge else d_thresh_right
+      cur_hyst = left_hyst if is_left_nudge else right_hyst
+      cur_sustain = sustain_left_line if is_left_nudge else sustain_right_line
+      cur_sustain_margin = sustain_margin_left if is_left_nudge else sustain_margin_right
+      active_d_dot = d_dot_left if is_left_nudge else d_dot_right
+
+      d_lim = cur_d_thresh + cur_hyst
+      sustain_err = min(0.02, (cur_d_thresh + cur_sustain_margin) - cur_d) if cur_sustain else 0.0
+      d_err = max(0.0, d_lim - cur_d, sustain_err)
+      self.active_d_err = max(0.0, cur_d_thresh - cur_d)
+
+      if not bsd_active_side and self.active_d_err > LKA_DEEP_CROSS_START_M and active_d_dot < -0.05:
+        deep_frac = float(np.clip((self.active_d_err - LKA_DEEP_CROSS_START_M) / LKA_DEEP_CROSS_SPAN_M, 0.0, 1.0))
+        eff_accel_cap = min(accel_cap + deep_frac * LKA_DEEP_CROSS_ACCEL_BONUS,
+                            (curv_cap + deep_frac * LKA_DEEP_CROSS_CURV_BONUS) * v2_eff)
+        self.inward_accel_cap = eff_accel_cap
+
+      kd = kd_out if active_d_dot < 0.0 else kd_in
+      raw_lat = kp_lat * d_err - kd * active_d_dot
+      rail_hold_lat = min(LKA_RAIL_HOLD_MIN_LAT_ACCEL, max(0.0, (d_lim - cur_d) / 0.10) * LKA_RAIL_HOLD_MIN_LAT_ACCEL)
+      cmd_lat = min(eff_accel_cap, max(rail_hold_lat, raw_lat))
+      # Positive curvature turns RIGHT away from left lane line; negative turns LEFT away from right line.
+      target_curvature = float(cmd_lat / v2_eff) if is_left_nudge else -float(cmd_lat / v2_eff)
 
     actively_nudging = (is_left_nudge or is_right_nudge) and abs(target_curvature) > 0.0
-    if is_left_nudge and abs(target_curvature) > 0.0:
-      self._nudge_side = "left"
-    elif is_right_nudge and abs(target_curvature) > 0.0:
-      self._nudge_side = "right"
-    else:
-      self._nudge_side = None
-
-    # Clamp lateral acceleration to the active torque-zone / BSD ceiling
+    self._nudge_side = ("left" if is_left_nudge else "right") if actively_nudging else None
     max_curvature = eff_accel_cap / v2_eff
     target_curvature = float(np.clip(target_curvature, -max_curvature, max_curvature))
 
-    # 11. Rolling 30-Second Anti-Lazy Hands-Off Timeout (5s Warning / 15s Cutoff)
+    # Rolling 30s hands-off escalation (5s visual / 10s chime / 15s lockout)
     nudge_triggered = is_left_nudge or is_right_nudge
     override_active = driver_override or post_arrest_release or inward_pause or (self._override_cooldown_left > 0.0) or (self._override_cooldown_right > 0.0)
     active_push_step = actively_nudging and not override_active and not self._lockout
-
-    if active_push_step or self.active:
-      self._episode_timer += dt
-    else:
-      self._episode_timer = 0.0
-
+    self._episode_timer = (self._episode_timer + dt) if (active_push_step or self.active) else 0.0
     self._record_window_sample(dt, dt if active_push_step else 0.0)
 
     if not self._lockout:
       if not self._hands_off_warned:
         if self._window_active_dt >= HANDS_OFF_WARN_S - 1e-6:
           self._hands_off_warned = True
-          # Include any overshoot past HANDS_OFF_WARN_S in the grace timer so large-dt steps hit 15.0s exact
           self._hands_off_grace_timer = max(0.0, self._window_active_dt - HANDS_OFF_WARN_S)
+      elif self._window_active_dt <= 0.0 and not nudge_triggered:
+        self._hands_off_warned = False
+        self._hands_off_grace_timer = 0.0
       else:
-        if self._window_active_dt <= 0.0 and not nudge_triggered:
-          self._hands_off_warned = False
-          self._hands_off_grace_timer = 0.0
-        else:
-          self._hands_off_grace_timer += dt
+        self._hands_off_grace_timer += dt
 
       if self._hands_off_warned and (
         self._window_active_dt >= HANDS_OFF_LOCKOUT_S - 1e-6 or
@@ -1065,6 +1074,7 @@ class LaneKeepController:
       self.nudge_active = False
       self.active = False
       self.desired_curvature = 0.0
+      self.guided_curvature = 0.0 if current_curvature is None else float(current_curvature)
       self._prev_curvature = 0.0
       self.desired_lat_accel = 0.0
       self._nudge_side = None
@@ -1078,13 +1088,16 @@ class LaneKeepController:
       self._right_yellow_hold = 0.0
       self.left_line_state = 0
       self.right_line_state = 0
-      self.gradient_opacity = 0.0
       self.active_d_err = 0.0
+      self._entry_curvature = 0.0
+      self._peak_curvature = 0.0
+      self._entry_side = None
+      self._was_active = False
       return
 
     self.nudge_active = bool(actively_nudging and not override_active and not self._lockout)
 
-    # 12. Asymmetric S-Curve Envelope Smoothing Filter (closing-speed adaptive onset, crisp release)
+    # Asymmetric envelope smoothing (closing-speed adaptive onset, crisp release)
     if override_active or recede_release:
       self.desired_curvature = 0.0
     else:
@@ -1104,9 +1117,8 @@ class LaneKeepController:
     self._prev_curvature = self.desired_curvature
     self.desired_lat_accel = float(self.desired_curvature * (v_ego * v_ego))
 
-    # 13. Active Actuation & Solid Cluster Line Visibility States (>= 1.0s minimum yellow hold)
+    # Active state & cluster line visibility (>= 1.0s minimum amber hold)
     self.active = bool(self.nudge_active or abs(self.desired_curvature) > ACTIVE_CURVATURE_EPS)
-
     if (is_left_nudge and self.nudge_active) or (self.active and self.desired_curvature > ACTIVE_CURVATURE_EPS):
       active_side = "left"
     elif (is_right_nudge and self.nudge_active) or (self.active and self.desired_curvature < -ACTIVE_CURVATURE_EPS):
@@ -1128,45 +1140,40 @@ class LaneKeepController:
 
     left_yellow = (not steer_suppressed and active_side == "left") or (self._left_yellow_hold > 0.0)
     right_yellow = (not steer_suppressed and active_side == "right") or (self._right_yellow_hold > 0.0)
+    self.left_line_state = 3 if left_yellow else (1 if (not steer_suppressed and left_line_visible) else 0)
+    self.right_line_state = 3 if right_yellow else (1 if (not steer_suppressed and right_line_visible) else 0)
 
-    # Suppressed during sharp cornering (>= 20 deg + 1.5s unwind cooldown) for white lines and new triggers,
-    # while allowing an already-latched >= 1.0s amber hold to finish cleanly without truncation.
-    if left_yellow:
-      self.left_line_state = 3  # Amber / Yellow
-    elif not steer_suppressed and left_line_visible:
-      self.left_line_state = 1  # Solid White
+    # Self-contained zero-ratchet guided curvature when caller supplies current_curvature
+    if current_curvature is None:
+      self.guided_curvature = self.desired_curvature
+      self._was_active = self.active
+      return
+
+    if self.active:
+      nudge_right = (self.desired_curvature > 0.0) or (self.desired_curvature == 0.0 and self.left_line_state == 3)
+      cur_lka_side = "left" if nudge_right else "right"
+      if not self._was_active or self._entry_side != cur_lka_side:
+        self._entry_curvature = float(current_curvature)
+        self._peak_curvature = float(current_curvature)
+        self._entry_side = cur_lka_side
+      guided, updated_anchor = compute_lka_guided_curvature(
+        current_curvature=float(current_curvature),
+        anchor_curvature=self._entry_curvature,
+        lka_desired_curvature=self.desired_curvature,
+        d_dot=d_dot_left if nudge_right else d_dot_right,
+        v_ego=v_ego,
+        nudge_right=nudge_right,
+        max_inward_accel=self.inward_accel_cap,
+        lka_peak_curvature=self._peak_curvature,
+        road_curvature=self.road_curvature,
+        d_err=self.active_d_err,
+      )
+      self._entry_curvature = updated_anchor
+      self._peak_curvature = max(self._peak_curvature, guided) if nudge_right else min(self._peak_curvature, guided)
+      self.guided_curvature = guided
     else:
-      self.left_line_state = 0
-
-    if right_yellow:
-      self.right_line_state = 3  # Amber / Yellow
-    elif not steer_suppressed and right_line_visible:
-      self.right_line_state = 1  # Solid White
-    else:
-      self.right_line_state = 0
-
-    # 14. UI Gradient State
-    if self.active or left_yellow or right_yellow:
-      proximity = max(0.0, min(1.0, abs(self.desired_lat_accel) / max(self.inward_accel_cap, 1e-3)))
-      self.gradient_opacity = float(0.35 + 0.65 * proximity)
-    else:
-      self.gradient_opacity = 0.0
-
-
-def extract_lane_keep_visual_state(lateral_state) -> tuple[bool, bool, float, float]:
-  """
-  Single-source UI helper reading 100 Hz LKA visual state published by controlsd
-  on StarPilotLateralState.
-  Returns (is_left_nudge, is_right_nudge, opacity, ribbon_width).
-  """
-  if lateral_state is None or not bool(getattr(lateral_state, "lkaArmed", False)):
-    return False, False, 0.0, DEFAULT_GRADIENT_WIDTH
-
-  is_left = int(getattr(lateral_state, "lkaLeftLineState", 0)) == 3
-  is_right = int(getattr(lateral_state, "lkaRightLineState", 0)) == 3
-  width = float(getattr(lateral_state, "lkaGradientWidth", DEFAULT_GRADIENT_WIDTH) or DEFAULT_GRADIENT_WIDTH)
-  if not (is_left or is_right):
-    return False, False, 0.0, width
-
-  opacity = float(getattr(lateral_state, "lkaGradientOpacity", 0.0))
-  return is_left, is_right, opacity, width
+      self._entry_curvature = 0.0
+      self._peak_curvature = 0.0
+      self._entry_side = None
+      self.guided_curvature = float(current_curvature)
+    self._was_active = self.active

@@ -475,7 +475,7 @@ class TestSubaruCoopCarControllerAndPandaSafety(unittest.TestCase):
           break
     self.assertTrue(saw_yield)
 
-    # LKA mode on Legacy 2025 retains its 175 CAN override ceiling & SET_3=2 even when COOP_STEERING=True.
+    # LKA mode on Legacy 2025 retains its 230 CAN override ceiling & SET_3=2 even when COOP_STEERING=True (300 CAN in co-op).
     _, lka_ctrl, lka_cmd, lka_state = _setup_coop_controller(CAR.SUBARU_LEGACY_2025, coop_enabled=True)
     lka_state.lka_armed = True
     lka_cmd.enabled = False
@@ -483,7 +483,7 @@ class TestSubaruCoopCarControllerAndPandaSafety(unittest.TestCase):
     lka_cmd.hudControl.leftLaneDepart = True
     lka_cmd.actuators.steeringAngleDeg = -8.0
     lka_state.out.steeringAngleDeg = 0.0
-    lka_state.out.steeringTorque = 180.0
+    lka_state.out.steeringTorque = 240.0
     _, d1 = step(lka_ctrl, lka_cmd, lka_state)
     _, d2 = step(lka_ctrl, lka_cmd, lka_state)
     self.assertEqual(d1['SET_3'], 2)
