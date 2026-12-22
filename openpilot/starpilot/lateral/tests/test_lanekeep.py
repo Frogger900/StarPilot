@@ -8,6 +8,8 @@ from openpilot.selfdrive.controls.lib.lanekeep import (
   LKA_MAX_DELTA_CURV,
   LKA_MAX_LAT_ACCEL,
   LKA_OUTSIDE_CURVE_MAX_LAT_ACCEL,
+  LKA_STEEP_MAX_LAT_ACCEL,
+  LKA_STRAIGHTEN_MIN_D_M,
   LaneKeepAlert,
   LaneKeepController,
   _update_line_visibility,
@@ -1179,6 +1181,75 @@ class TestLaneKeepController(unittest.TestCase):
                    model_updated=False, current_curvature=0.0)
       self.assertFalse(lka_t.straightening)
       self.assertFalse(lka_t.active)
+
+  def test_early_ttc_steep_approach_authority_and_over_line_return_before_straightening(self):
+    v_ego = 25.9  # ~58 mph
+
+    # 1. At d = +0.18m (left_y = -1.14), parallel driving stays completely silent while -0.40 m/s triggers quickly via TTC.
+    lka_par = LaneKeepController()
+    for tick in range(40):
+      lka_par.update(_model(left_y=-1.14, right_y=2.46, left_slope=0.0, right_slope=0.0),
+                     v_ego=v_ego, steering_angle_deg=0.0, steering_torque=0.0, model_updated=(tick % 5 == 0))
+    self.assertFalse(lka_par.active)
+
+    lka_ttc = LaneKeepController()
+    # Warm up parallel briefly so complementary filter has clean zero bias, then angle toward left line at -0.40 m/s.
+    for tick in range(10):
+      lka_ttc.update(_model(left_y=-1.14, right_y=2.46, left_slope=0.0, right_slope=0.0),
+                     v_ego=v_ego, steering_angle_deg=0.0, steering_torque=0.0, model_updated=(tick % 5 == 0))
+    triggered = False
+    for tick in range(16):
+      lka_ttc.update(_model(left_y=-1.14, right_y=2.46, left_slope=0.40 / v_ego, right_slope=0.40 / v_ego),
+                     v_ego=v_ego, steering_angle_deg=0.0, steering_torque=0.0, model_updated=(tick % 5 == 0))
+      if lka_ttc.active:
+        triggered = True
+        break
+    self.assertTrue(triggered)
+    self.assertGreater(lka_ttc.inward_accel_cap, LKA_MAX_LAT_ACCEL)
+
+    # 2. Gentle drift (-0.15 m/s) keeps soft LKA_MAX_LAT_ACCEL (0.22 m/s^2); steep -0.60 m/s lifts to LKA_STEEP_MAX_LAT_ACCEL (0.50 m/s^2).
+    def cap_for_closing(closing_mps: float):
+      lka_c = LaneKeepController()
+      for tick in range(10):
+        lka_c.update(_model(left_y=-0.94, right_y=2.66, left_slope=0.0, right_slope=0.0),
+                     v_ego=v_ego, steering_angle_deg=0.0, steering_torque=0.0, model_updated=(tick % 5 == 0))
+      for tick in range(25):
+        y = -0.94 + closing_mps * (tick + 1) * DT_CTRL
+        lka_c.update(_model(left_y=y, right_y=y + 3.6, left_slope=closing_mps / v_ego, right_slope=closing_mps / v_ego),
+                     v_ego=v_ego, steering_angle_deg=0.0, steering_torque=0.0, model_updated=(tick % 5 == 0))
+      return lka_c.inward_accel_cap
+
+    self.assertAlmostEqual(cap_for_closing(0.15), LKA_MAX_LAT_ACCEL, places=4)
+    self.assertGreater(cap_for_closing(0.60), LKA_STEEP_MAX_LAT_ACCEL - 0.05)
+
+    # 3. Already over the line (d = -0.30m -> left_y = -0.66): Phase 2 must stay off while d < -0.02m,
+    #    calmly return across the paint first, then straighten inside the lane without ping-ponging.
+    lka_ov = LaneKeepController()
+    v2 = v_ego * v_ego
+    left_y = -0.66
+    lat_vel_out = 0.0
+    curv = 0.0
+    saw_str = False
+    for tick in range(900):
+      left_y += lat_vel_out * DT_CTRL
+      lat_vel_out -= curv * v2 * DT_CTRL
+      d_left = -left_y - (lka_ov.w_half + lka_ov.camera_offset)
+      lka_ov.update(
+        _model(left_y=left_y, right_y=left_y + 3.6,
+               left_slope=lat_vel_out / v_ego, right_slope=lat_vel_out / v_ego),
+        v_ego=v_ego, steering_angle_deg=0.0, steering_torque=0.0,
+        model_updated=(tick % 5 == 0), current_curvature=curv,
+      )
+      if lka_ov.straightening:
+        saw_str = True
+        self.assertGreaterEqual(d_left, LKA_STRAIGHTEN_MIN_D_M - 0.01,
+                                f"Phase 2 counter-steered on shoulder at d={d_left:.3f}m")
+      target_curv = lka_ov.guided_curvature if lka_ov.active else 0.0
+      curv += (DT_CTRL / (0.10 + DT_CTRL)) * (target_curv - curv)
+    final_d = -left_y - (lka_ov.w_half + lka_ov.camera_offset)
+    self.assertTrue(saw_str)
+    self.assertGreater(final_d, 0.0)
+    self.assertLess(final_d, 0.45)
 
 
 if __name__ == "__main__":

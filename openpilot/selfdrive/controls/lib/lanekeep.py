@@ -19,10 +19,10 @@ class LaneKeepAlert(IntEnum):
 DEFAULT_VEHICLE_HALF_WIDTH = 0.92  # meters (centerline to outer edge of tire)
 DEFAULT_CAMERA_OFFSET = 0.04       # meters
 
-# Painted-Line Trigger Thresholds (close to painted line, matching EyeSight onset)
-STANDARD_LINE_MARGIN_M = 0.02
-STANDARD_TTC_PROX_M = 0.04
-STANDARD_TTC_THRESH_S = 0.55
+# Painted-Line Trigger Thresholds (EyeSight-aligned onset with zero-lag TTC lookahead)
+STANDARD_LINE_MARGIN_M = 0.035
+STANDARD_TTC_PROX_M = 0.28
+STANDARD_TTC_THRESH_S = 0.72
 SINGLE_LINE_MARGIN_M = -0.05
 SINGLE_LINE_TTC_PROX_M = 0.02
 POS_CONFIRM_TIME_S = 0.06
@@ -48,18 +48,26 @@ LKA_DEEP_CROSS_START_M = 0.12              # meters over boundary before deep-de
 LKA_DEEP_CROSS_SPAN_M = 0.18               # depth span over which deep-departure headroom finishes ramping
 LKA_DEEP_CROSS_ACCEL_BONUS = 0.10          # m/s^2 extra headroom up to 0.32 m/s^2 while still drifting out
 LKA_DEEP_CROSS_CURV_BONUS = 0.0010         # 1/m extra curvature cap headroom up to 0.0028 1/m
+LKA_FAST_CLOSE_START_MPS = 0.25            # closing speed above which steep-approach ceiling ramps up
+LKA_FAST_CLOSE_SPAN_MPS = 0.35             # reaches full steep-approach headroom by 0.60 m/s closing
+LKA_FAST_CLOSE_ACCEL_BONUS = 0.28          # m/s^2 extra headroom up to 0.50 m/s^2 on steep approaches
+LKA_FAST_CLOSE_CURV_BONUS = 0.0020         # 1/m extra low-speed curvature headroom up to 0.0038 1/m
+LKA_STEEP_MAX_LAT_ACCEL = 0.50             # m/s^2 combined non-BSD ceiling (< BSD_MAX_LAT_ACCEL = 0.55)
+LKA_STEEP_MAX_DELTA_CURV = 0.0038          # 1/m combined non-BSD low-speed curvature ceiling
+LKA_OVER_LINE_KP_LAT = 0.48                # s^-2 gentle return pull while tire is still over the line (d < 0)
+LKA_OVER_LINE_KD_IN_LAT = 1.15             # s^-1 return damping while still over the line (~0.18 m/s climb back in)
 LKA_OUTSIDE_CURVE_MAX_LAT_ACCEL = 0.75     # m/s^2 one-way curve rail ceiling when bending away from line
 OUTSIDE_CURVE_RAIL_MIN_CURV = 0.0004       # 1/m minimum geometric bend before curve rail engages
 
 # Phase 2: Gentle Heading-Straightening (hands-off only, prevents cross-lane ping-pong)
-LKA_STRAIGHTEN_KD = 0.80                   # (m/s^2) / (m/s) damping pulling inward speed back toward parallel
+LKA_STRAIGHTEN_KD = 0.85                   # (m/s^2) / (m/s) damping pulling inward speed back toward parallel
 LKA_STRAIGHTEN_D_DOT_START = 0.04          # m/s parallel deadband once back inside the line
 LKA_STRAIGHTEN_ENTRY_D_DOT = 0.06          # m/s minimum inward speed to enter Phase 2
 LKA_STRAIGHTEN_ENTRY_CONFIRM_S = 0.08      # seconds debounce ignoring single-frame vision jitter
-LKA_STRAIGHTEN_ENTRY_OUTSIDE_M = 0.06      # meters outside d_thresh where Phase 2 begins tighter damping
+LKA_STRAIGHTEN_MIN_D_M = -0.02             # meters: tire must return near/inside paint before leveling out
 LKA_STRAIGHTEN_MAX_LAT_ACCEL = 0.16        # m/s^2 capped counter-steer authority (~0.6-0.9 deg at highway speed)
 LKA_STRAIGHTEN_MAX_DELTA_CURV = 0.0012     # 1/m low-speed counter-steer curvature cap
-LKA_STRAIGHTEN_MAX_TIME_S = 2.60           # seconds maximum duration before clean release
+LKA_STRAIGHTEN_MAX_TIME_S = 2.00           # seconds maximum duration before clean release
 LKA_STRAIGHTEN_MAX_INSIDE_M = 0.50         # meters inside d_thresh maximum before releasing
 LKA_STRAIGHTEN_TAU = 0.08                  # seconds smoothing tau for Phase-2 counter-steer curvature
 
@@ -131,7 +139,7 @@ HANDS_ON_CONFIRM_TIME_S = 0.12
 
 # Smoothing & Complementary Velocity Estimation
 TAU_SMOOTH_SLOW = 0.28
-TAU_SMOOTH_FAST = 0.09
+TAU_SMOOTH_FAST = 0.07
 CLOSING_SPEED_SLOW_MPS = 0.12
 CLOSING_SPEED_FAST_MPS = 0.45
 TAU_RELEASE = 0.06
@@ -142,8 +150,8 @@ TAU_GEOM_SLOW = 1.00
 MAX_GEOM_HIGHPASS_MPS = 0.90
 MIN_GEOM_SPAN_M = 8.0
 MAX_D_DOT_MPS = 1.5
-MIN_TTC_CLOSING_SPEED_MPS = 0.25
-TTC_CONFIRM_TIME_S = 0.14
+MIN_TTC_CLOSING_SPEED_MPS = 0.14
+TTC_CONFIRM_TIME_S = 0.08
 ACTIVE_CURVATURE_EPS = 1.0e-5
 YELLOW_LINE_HOLD_S = 1.05
 LANE_LINE_PROB_THRESHOLD = 0.55
@@ -1023,14 +1031,10 @@ class LaneKeepController:
       p_d_thresh = d_thresh_left if p_side == "left" else d_thresh_right
       p_hyst = left_hyst if p_side == "left" else right_hyst
       p_outside_curve = ((1.0 if p_side == "left" else -1.0) * self.road_curvature) >= OUTSIDE_CURVE_RAIL_MIN_CURV
-      entry_dd = float(np.interp(
-        p_d,
-        (p_d_thresh - 0.25, p_d_thresh - LKA_STRAIGHTEN_ENTRY_OUTSIDE_M),
-        (0.14, LKA_STRAIGHTEN_ENTRY_D_DOT),
-      ))
       want_straighten = (
         (not (p_outside_curve and p_d < p_d_thresh + 0.02)) and
-        (p_d_dot > entry_dd) and (
+        (p_d >= LKA_STRAIGHTEN_MIN_D_M) and
+        (p_d_dot > LKA_STRAIGHTEN_ENTRY_D_DOT) and (
           (self._episode_timer >= 0.15 and self._episode_min_d is not None and (p_d - self._episode_min_d) >= 0.03) or
           (p_d > p_d_thresh + p_hyst)
         )
@@ -1061,7 +1065,7 @@ class LaneKeepController:
         steering_pressed or
         (abs(steering_torque) >= POST_ARREST_INWARD_CAN_TORQUE if not torque_unit_nm else abs(steering_torque) > OVERRIDE_TORQUE_THRESHOLD)
       )
-      if s_vis and ((s_d < s_d_thresh and s_d_dot < -0.02) or (s_d < s_d_thresh - 0.02 and s_d_dot <= 0.01)):
+      if s_vis and ((s_d < s_d_thresh and s_d_dot < -0.02) or (s_d < LKA_STRAIGHTEN_MIN_D_M) or (s_d < s_d_thresh - 0.02 and s_d_dot <= 0.01)):
         # Re-drifted outward or stalled outside the line -> hand back cleanly to Phase 1.
         self._straighten_side = None
         self._straighten_timer = 0.0
@@ -1090,11 +1094,7 @@ class LaneKeepController:
         straighten_finished = True
       else:
         self._straighten_timer += dt
-        target_dd = float(np.interp(
-          s_d,
-          (s_d_thresh - 0.25, s_d_thresh - LKA_STRAIGHTEN_ENTRY_OUTSIDE_M, s_d_thresh + 0.04),
-          (0.16, 0.09, LKA_STRAIGHTEN_D_DOT_START),
-        ))
+        target_dd = float(np.interp(s_d, (LKA_STRAIGHTEN_MIN_D_M, 0.08), (0.08, LKA_STRAIGHTEN_D_DOT_START)))
         str_lat = float(np.clip(
           LKA_STRAIGHTEN_KD * max(0.0, s_d_dot - target_dd),
           0.0, min(LKA_STRAIGHTEN_MAX_LAT_ACCEL, LKA_STRAIGHTEN_MAX_DELTA_CURV * v2_eff),
@@ -1114,15 +1114,18 @@ class LaneKeepController:
       else:
         self._recede_confirm_timer = max(0.0, self._recede_confirm_timer - dt)
 
-      if (
-        self._recede_confirm_timer >= recede_confirm - 1e-6 and
-        (cur_d - self._episode_min_d) >= recede_progress and
-        cur_d >= cur_d_thresh - recede_max_outside
-      ) or (
-        self._episode_timer >= 0.15 and
-        cur_d_dot >= near_thresh_recede_speed and
-        cur_d >= cur_d_thresh - 0.03 and
-        abs(self._prev_curvature) <= ACTIVE_CURVATURE_EPS
+      cur_outside_curve = ((1.0 if active_nudge_side == "left" else -1.0) * self.road_curvature) >= OUTSIDE_CURVE_RAIL_MIN_CURV
+      if (not (is_hands_off and not cur_outside_curve)) and (
+        (
+          self._recede_confirm_timer >= recede_confirm - 1e-6 and
+          (cur_d - self._episode_min_d) >= recede_progress and
+          cur_d >= cur_d_thresh - recede_max_outside
+        ) or (
+          self._episode_timer >= 0.15 and
+          cur_d_dot >= near_thresh_recede_speed and
+          cur_d >= cur_d_thresh - 0.03 and
+          abs(self._prev_curvature) <= ACTIVE_CURVATURE_EPS
+        )
       ):
         recede_release = True
         if active_nudge_side == "left":
@@ -1165,19 +1168,31 @@ class LaneKeepController:
       d_err = max(0.0, d_lim - cur_d, sustain_err)
       self.active_d_err = max(0.0, cur_d_thresh - cur_d)
 
-      if not bsd_active_side and self.active_d_err > LKA_DEEP_CROSS_START_M and active_d_dot < -0.08:
-        deep_frac = float(np.clip((self.active_d_err - LKA_DEEP_CROSS_START_M) / LKA_DEEP_CROSS_SPAN_M, 0.0, 1.0))
-        eff_accel_cap = min(accel_cap + deep_frac * LKA_DEEP_CROSS_ACCEL_BONUS,
-                            (curv_cap + deep_frac * LKA_DEEP_CROSS_CURV_BONUS) * v2_eff)
-        self.inward_accel_cap = eff_accel_cap
+      if not bsd_active_side:
+        fast_frac = float(np.clip((max(0.0, -active_d_dot) - LKA_FAST_CLOSE_START_MPS) / LKA_FAST_CLOSE_SPAN_MPS, 0.0, 1.0))
+        deep_frac = (
+          float(np.clip((self.active_d_err - LKA_DEEP_CROSS_START_M) / LKA_DEEP_CROSS_SPAN_M, 0.0, 1.0))
+          if (self.active_d_err > LKA_DEEP_CROSS_START_M and active_d_dot < -0.08) else 0.0
+        )
+        if fast_frac > 0.0 or deep_frac > 0.0:
+          boost_accel = max(fast_frac * LKA_FAST_CLOSE_ACCEL_BONUS, deep_frac * LKA_DEEP_CROSS_ACCEL_BONUS)
+          boost_curv = max(fast_frac * LKA_FAST_CLOSE_CURV_BONUS, deep_frac * LKA_DEEP_CROSS_CURV_BONUS)
+          eff_accel_cap = min(
+            min(LKA_STEEP_MAX_LAT_ACCEL, accel_cap + boost_accel),
+            min(LKA_STEEP_MAX_DELTA_CURV, curv_cap + boost_curv) * v2_eff,
+          )
+          self.inward_accel_cap = eff_accel_cap
 
       outside_curve_active = ((1.0 if is_left_nudge else -1.0) * self.road_curvature) >= OUTSIDE_CURVE_RAIL_MIN_CURV
-      kp_eff = (
-        kp_lat
-        if (bsd_active_side or (outside_curve_active and cur_d < cur_d_thresh))
-        else kp_lat * float(np.clip(1.0 - max(0.0, active_d_dot) / 0.12, 0.0, 1.0))
-      )
-      kd = kd_out if active_d_dot < 0.0 else kd_in
+      if bsd_active_side or (outside_curve_active and cur_d < cur_d_thresh):
+        kp_eff = kp_lat
+        kd = kd_out if active_d_dot < 0.0 else kd_in
+      else:
+        in_lane_blend = float(np.clip((cur_d + 0.04) / 0.08, 0.0, 1.0))
+        kp_in_lane = kp_lat * float(np.clip(1.0 - max(0.0, active_d_dot) / 0.12, 0.0, 1.0))
+        kp_eff = (1.0 - in_lane_blend) * LKA_OVER_LINE_KP_LAT + in_lane_blend * kp_in_lane
+        kd_in_eff = (1.0 - in_lane_blend) * LKA_OVER_LINE_KD_IN_LAT + in_lane_blend * kd_in
+        kd = kd_out if active_d_dot < 0.0 else kd_in_eff
       raw_lat = kp_eff * d_err - kd * active_d_dot
       rail_hold_lat = min(LKA_RAIL_HOLD_MIN_LAT_ACCEL, max(0.0, (d_lim - cur_d) / 0.10) * LKA_RAIL_HOLD_MIN_LAT_ACCEL)
       cmd_lat = min(eff_accel_cap, max(rail_hold_lat, raw_lat))
