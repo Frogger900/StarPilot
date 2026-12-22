@@ -100,10 +100,10 @@ class TestSubaruLka(unittest.TestCase):
     self.assertEqual(hud['LKAS_Right_Line_Visible'], 0)
 
     # Cornering gate (< 20 deg keeps lines; >= 20 deg blanks standby lines) and blinker gate blank standby lines immediately in LKA mode.
-    state.out.steeringAngleDeg = 19.0
+    state.out.steeringAngleDeg = 29.0
     hud = _step_to_hud(controller, command, state)
     self.assertEqual(hud['LKAS_Left_Line_Visible'], 1)
-    state.out.steeringAngleDeg = 20.0
+    state.out.steeringAngleDeg = 30.0
     hud = _step_to_hud(controller, command, state)
     self.assertEqual(hud['LKAS_Left_Line_Visible'], 0)
     state.out.steeringAngleDeg = 0.0

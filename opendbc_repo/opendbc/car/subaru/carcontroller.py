@@ -606,7 +606,7 @@ class CarController(CarControllerBase):
               left_depart = False
               right_depart = False
             else:
-              steer_gate = abs(CS.out.steeringAngleDeg) >= 20.0 if lka_mode else False
+              steer_gate = abs(CS.out.steeringAngleDeg) >= 30.0 if lka_mode else False
               bsd_blinker_override = (
                 (CS.out.leftBlinker and CS.out.leftBlindspot and bool(hud_control.leftLaneDepart)) or
                 (CS.out.rightBlinker and CS.out.rightBlindspot and bool(hud_control.rightLaneDepart))

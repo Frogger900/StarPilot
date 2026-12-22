@@ -94,7 +94,7 @@ POST_ARREST_COOLDOWN_S = 0.50
 INWARD_PAUSE_COOLDOWN_S = 0.35
 
 # Cornering, Curve-Apex & Entry Receding Gates
-CORNERING_GATE_ANGLE_DEG = 20.0
+CORNERING_GATE_ANGLE_DEG = 30.0
 POST_CORNERING_COOLDOWN_S = 1.5
 MAX_ENTRY_RECEDE_SPEED_MPS = 0.01
 MAX_DEEP_ENTRY_RECEDE_SPEED_MPS = 0.04
@@ -626,7 +626,7 @@ class LaneKeepController:
     right_blinker_suppressed = blinker_suppressed and not (bool(right_blinker) and bool(right_blindspot))
     all_blinkers_suppressed = left_blinker_suppressed and right_blinker_suppressed
 
-    # Cornering suppression gate (>= 20 deg + 1.5s unwind cooldown)
+    # Cornering suppression gate (>= 30 deg + 1.5s unwind cooldown)
     if abs(steering_angle_deg) >= CORNERING_GATE_ANGLE_DEG:
       self._cornering_cooldown = POST_CORNERING_COOLDOWN_S
     elif self._cornering_cooldown > 0.0:

@@ -322,15 +322,15 @@ class TestLaneKeepController(unittest.TestCase):
                  steering_torque=100.0, model_updated=(tick % 5 == 0))
     self.assertFalse(lka.active)
 
-  def test_cornering_gate_20deg_and_unwind_cooldown(self):
+  def test_cornering_gate_30deg_and_unwind_cooldown(self):
     lka = LaneKeepController()
-    # 19 deg stays below the 20 deg gate: standby lines remain visible and triggers stay armed.
-    lka.update(_model(left_y=-1.8, right_y=1.8), v_ego=18.0, steering_angle_deg=19.0, steering_torque=0.0)
+    # 29 deg stays below the 30 deg gate: standby lines remain visible and triggers stay armed.
+    lka.update(_model(left_y=-1.8, right_y=1.8), v_ego=18.0, steering_angle_deg=29.0, steering_torque=0.0)
     self.assertEqual(lka.left_line_state, 1)
     self.assertEqual(lka.right_line_state, 1)
 
-    # Crossing >= 20 deg hides standby lines and blocks triggers.
-    lka.update(_model(left_y=-0.92, right_y=2.6), v_ego=18.0, steering_angle_deg=20.0, steering_torque=0.0)
+    # Crossing >= 30 deg hides standby lines and blocks triggers.
+    lka.update(_model(left_y=-0.92, right_y=2.6), v_ego=18.0, steering_angle_deg=30.0, steering_torque=0.0)
     self.assertFalse(lka.active)
     self.assertEqual(lka.left_line_state, 0)
     self.assertEqual(lka.right_line_state, 0)
@@ -349,7 +349,7 @@ class TestLaneKeepController(unittest.TestCase):
     # Pinched near the right line during a suppressed turn, then unwinding cooldown expires while already moving back
     # toward lane center (d_right < 0.02m but d_dot_right >= +0.06 m/s): must not start a fresh post-turn episode.
     for tick in range(150):
-      ang = -25.0 if tick == 0 else 0.0
+      ang = -35.0 if tick == 0 else 0.0
       lka.update(_model(left_y=-2.2, right_y=0.72), v_ego=17.5, steering_angle_deg=ang,
                  steering_torque=0.0, model_updated=(tick % 5 == 0))
     self.assertFalse(lka.active)
