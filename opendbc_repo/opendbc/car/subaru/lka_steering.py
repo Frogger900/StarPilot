@@ -154,6 +154,10 @@ class SubaruLkaSteeringController:
     is_yielding = bool(last_in > yield_cap_in + 1e-4)
     if shaped_in > yield_cap_in:
       shaped_in = yield_cap_in
+    elif not is_yielding:
+      str_floor_in = min(last_in, meas_in - LKA_PILLOW_BASE_LEAD_DEG)
+      if shaped_in < str_floor_in:
+        shaped_in = str_floor_in
 
     self.yielding = is_yielding
     shaped_target = s * shaped_in

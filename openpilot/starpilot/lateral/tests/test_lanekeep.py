@@ -359,7 +359,7 @@ class TestLaneKeepController(unittest.TestCase):
     for tick in range(1, 13):
       y_r = 0.72 + tick * 0.014
       for sub in range(5):
-        lka.update(_model(left_y=-2.2, right_y=y_r), v_ego=17.5, steering_angle_deg=0.0,
+        lka.update(_model(left_y=-2.2, right_y=y_r, right_slope=0.28 / 17.5), v_ego=17.5, steering_angle_deg=0.0,
                    steering_torque=0.0, model_updated=(sub == 0))
         self.assertFalse(lka.active)
         self.assertEqual(lka.right_line_state, 1)
@@ -555,15 +555,16 @@ class TestLaneKeepController(unittest.TestCase):
     prev_window_active = lka._window_active_dt
     self.assertGreater(prev_window_active, 0.0)
 
-    # 2. Vehicle steers/drifts cleanly back into the lane (+0.01m per 50ms = +0.20 m/s) while still inside
-    #    d_thresh = +0.07m: confirmed recede should drop active assist promptly, keep amber HUD hold, and NOT clear 30s window.
+    # 2. Vehicle steers/drifts cleanly back into the lane (+0.01m per 50ms = +0.20 m/s) with light hands-on
+    #    while still inside d_thresh = +0.07m: confirmed recede drops active assist promptly, keeps amber HUD hold,
+    #    and does NOT clear 30s window.
     released_step = None
     left_y = -0.91
     for step in range(10):
       left_y -= 0.01
       for sub in range(5):
-        lka.update(_model(left_y=left_y, right_y=2.6), v_ego=18.0, steering_angle_deg=0.0,
-                   steering_torque=0.0, model_updated=(sub == 0))
+        lka.update(_model(left_y=left_y, right_y=2.6, left_slope=-0.20 / 18.0), v_ego=18.0, steering_angle_deg=0.0,
+                   steering_torque=-45.0, model_updated=(sub == 0))
         if released_step is None and not lka.active:
           released_step = step * 5 + sub
     self.assertIsNotNone(released_step)
@@ -583,7 +584,7 @@ class TestLaneKeepController(unittest.TestCase):
     for _ in range(10):
       left_y += 0.012
       for sub in range(5):
-        lka.update(_model(left_y=left_y, right_y=2.6), v_ego=18.0, steering_angle_deg=0.0,
+        lka.update(_model(left_y=left_y, right_y=2.6, left_slope=0.24 / 18.0), v_ego=18.0, steering_angle_deg=0.0,
                    steering_torque=0.0, model_updated=(sub == 0))
         if lka.active:
           reengaged = True
@@ -668,7 +669,7 @@ class TestLaneKeepController(unittest.TestCase):
       lat_vel_out += (crown_accel_out - curv * (v_ego * v_ego)) * DT_CTRL
       right_y = left_y + 3.6
       lka.update(
-        _model(left_y=left_y, right_y=right_y),
+        _model(left_y=left_y, right_y=right_y, left_slope=lat_vel_out / v_ego, right_slope=lat_vel_out / v_ego),
         v_ego=v_ego,
         steering_angle_deg=0.0,
         steering_torque=0.0,
@@ -726,11 +727,12 @@ class TestLaneKeepController(unittest.TestCase):
     min_d_left = 99.0
     recovered_d = -99.0
 
-    for tick in range(500):
+    for tick in range(600):
       left_y += rel_lat_vel * DT_CTRL
       rel_lat_vel += (road_curv - curv) * (v_ego * v_ego) * DT_CTRL
       lka.update(
-        _model(left_y=left_y, right_y=left_y + 3.6, desired_curvature=road_curv),
+        _model(left_y=left_y, right_y=left_y + 3.6, desired_curvature=road_curv,
+               left_slope=rel_lat_vel / v_ego, right_slope=rel_lat_vel / v_ego),
         v_ego=v_ego,
         steering_angle_deg=-3.0,
         steering_torque=0.0,
@@ -808,10 +810,41 @@ class TestLaneKeepController(unittest.TestCase):
 
     # 3. Static camera yaw bias (constant slope with stationary left_y) washes cleanly back to 0.
     lka_bias = LaneKeepController()
-    for tick in range(120):
+    for tick in range(180):
       lka_bias.update(_model(left_y=-1.20, right_y=2.40, left_slope=0.025, right_slope=0.025),
                       v_ego=v_ego, steering_angle_deg=0.0, steering_torque=0.0, model_updated=(tick % 5 == 0))
     self.assertLess(abs(lka_bias._d_dot_left), 0.05)
+
+    # 4. Sustained real heading velocity stays accurate across 0.5s (no 0.20s decay back to lagged d_pos).
+    lka_sust = LaneKeepController()
+    y_sust = -1.20
+    v_out = 0.30
+    lka_sust.update(_model(left_y=y_sust, right_y=y_sust + 3.6, left_slope=v_out / v_ego, right_slope=v_out / v_ego),
+                    v_ego=v_ego, steering_angle_deg=0.0, steering_torque=0.0, model_updated=True)
+    for _ in range(10):
+      y_sust += v_out * 0.05
+      for sub in range(5):
+        lka_sust.update(_model(left_y=y_sust, right_y=y_sust + 3.6, left_slope=v_out / v_ego, right_slope=v_out / v_ego),
+                        v_ego=v_ego, steering_angle_deg=0.0, steering_torque=0.0, model_updated=(sub == 0))
+    self.assertLess(lka_sust._d_dot_left, -0.25)
+
+    # 5. Fallback when geom_vel is None (short 2-point line) still tracks via fast TAU_VEL = 0.16s.
+    short_line = lambda y0: SimpleNamespace(x=[0.0, 5.0], y=[y0, y0])
+    lka_fb = LaneKeepController()
+    y_fb = -1.20
+    for _ in range(12):
+      y_fb += 0.015  # +0.30 m/s outward
+      mv_short = SimpleNamespace(
+        laneLineProbs=[0.0, 0.9, 0.9, 0.0],
+        laneLineStds=[0.1, 0.05, 0.05, 0.1],
+        laneLines=[short_line(-3.6), short_line(y_fb), short_line(y_fb + 3.6), short_line(3.6)],
+        roadEdges=[short_line(-3.0), short_line(3.0)],
+        roadEdgeStds=[0.2, 0.2],
+        action=SimpleNamespace(desiredCurvature=0.0),
+      )
+      for sub in range(5):
+        lka_fb.update(mv_short, v_ego=v_ego, steering_angle_deg=0.0, steering_torque=0.0, model_updated=(sub == 0))
+    self.assertLess(lka_fb._d_dot_left, -0.22)
 
   def test_sustained_yield_exit_far_cross_exit_and_no_torque_push_up(self):
     # 1. Opposing torque no longer boosts inward_accel_cap (EPS spring handles firmness naturally).
@@ -852,12 +885,12 @@ class TestLaneKeepController(unittest.TestCase):
       for _ in range(6):
         y += closing_mps * 0.05
         for sub in range(5):
-          lka.update(_model(left_y=y, right_y=2.5), v_ego=20.0, steering_angle_deg=0.0,
+          lka.update(_model(left_y=y, right_y=2.5, left_slope=closing_mps / 20.0), v_ego=20.0, steering_angle_deg=0.0,
                      steering_torque=0.0, model_updated=(sub == 0))
       # Trigger deep inside margin and observe initial ramp over 15 ticks (0.15s)
       curvs = []
       for tick in range(15):
-        lka.update(_model(left_y=-0.88, right_y=2.7), v_ego=20.0, steering_angle_deg=0.0,
+        lka.update(_model(left_y=-0.88, right_y=2.7, left_slope=closing_mps / 20.0), v_ego=20.0, steering_angle_deg=0.0,
                    steering_torque=0.0, model_updated=(tick % 5 == 0))
         curvs.append(lka.desired_curvature)
       return curvs[5]
@@ -1030,7 +1063,9 @@ class TestLaneKeepController(unittest.TestCase):
     for tick in range(1600):
       left_y += lat_vel_out * DT_CTRL
       lat_vel_out += (crown_accel_out - curv * v2) * DT_CTRL
-      lka.update(_model(left_y=left_y, right_y=left_y + 3.6), v_ego=v_ego, steering_angle_deg=0.0,
+      lka.update(_model(left_y=left_y, right_y=left_y + 3.6,
+                        left_slope=lat_vel_out / v_ego, right_slope=lat_vel_out / v_ego),
+                 v_ego=v_ego, steering_angle_deg=0.0,
                  steering_torque=0.0, min_activation_speed_mph=15.0, model_updated=(tick % 5 == 0))
       alerts_seen.add(lka.alert)
       d_left = -left_y - (lka.w_half + lka.camera_offset)
@@ -1067,6 +1102,83 @@ class TestLaneKeepController(unittest.TestCase):
     self.assertIn(LaneKeepAlert.KEEP_HANDS_ON_WHEEL, alerts_seen)
     self.assertIn(LaneKeepAlert.KEEP_HANDS_ON_WHEEL_CHIME, alerts_seen)
     self.assertIn(LaneKeepAlert.EMERGENCY_DEPARTURE, alerts_seen)
+
+  def test_hands_off_phase2_straightening_prevents_cross_lane_pingpong(self):
+    # Closed-loop 42 & 55 mph departure tests verifying Phase-2 straightening settles parallel inside the lane
+    # without crossing the opposite line (1.2m), never flips sides, and never ratchets anchor outward.
+    for v_mph, init_dd_out in ((42.0, 0.25), (55.0, 0.25), (55.0, 0.35)):
+      v_ego = v_mph * 0.44704
+      v2 = v_ego * v_ego
+      lka = LaneKeepController()
+      left_y = -1.01
+      lat_vel_out = init_dd_out
+      curv = 0.0
+      saw_straightening = False
+      max_str_curv = 0.0
+      anchor_at_str_entry = None
+      released_d_dot = None
+      released_once = False
+
+      for tick in range(1000):
+        left_y += lat_vel_out * DT_CTRL
+        lat_vel_out -= curv * v2 * DT_CTRL
+        lka.update(
+          _model(left_y=left_y, right_y=left_y + 3.6,
+                 left_slope=lat_vel_out / v_ego, right_slope=lat_vel_out / v_ego),
+          v_ego=v_ego,
+          steering_angle_deg=0.0,
+          steering_torque=0.0,
+          model_updated=(tick % 5 == 0),
+          current_curvature=curv,
+        )
+        if lka.straightening:
+          if not saw_straightening:
+            anchor_at_str_entry = lka._entry_curvature
+          saw_straightening = True
+          max_str_curv = max(max_str_curv, lka.straighten_curvature)
+          self.assertFalse(lka.nudge_active)
+          self.assertEqual(lka.left_line_state, 3)
+          self.assertEqual(lka.right_line_state, 1)
+          self.assertAlmostEqual(lka._entry_curvature, anchor_at_str_entry, places=9)
+        if lka.active:
+          target_curv = lka.guided_curvature
+        else:
+          if saw_straightening and not released_once:
+            released_once = True
+            released_d_dot = -lat_vel_out
+          target_curv = 0.0
+        curv += (DT_CTRL / (0.10 + DT_CTRL)) * (target_curv - curv)
+
+      final_d = -left_y - (lka.w_half + lka.camera_offset)
+      self.assertTrue(saw_straightening, f"Phase 2 never entered at {v_mph} mph / {init_dd_out} m/s")
+      self.assertGreater(max_str_curv, 0.0, f"Phase 2 never applied counter-steer at {v_mph} mph / {init_dd_out} m/s")
+      self.assertTrue(released_once, f"Phase 2 never released at {v_mph} mph / {init_dd_out} m/s")
+      self.assertLessEqual(released_d_dot, 0.08, f"Released too fast at {v_mph} mph: {released_d_dot}")
+      self.assertLess(final_d, 0.45, f"Ping-ponged across lane at {v_mph} mph: final_d={final_d}")
+
+    # Any driver touch (+60 or -60 CAN) during Phase 2 releases immediately.
+    for touch_trq in (60.0, -60.0):
+      lka_t = LaneKeepController()
+      v_ego = 24.6
+      y = -0.92
+      for tick in range(25):
+        lka_t.update(_model(left_y=y, right_y=y + 3.6, left_slope=0.10 / v_ego, right_slope=0.10 / v_ego),
+                     v_ego=v_ego, steering_angle_deg=0.0, steering_torque=0.0,
+                     model_updated=(tick % 5 == 0), current_curvature=0.0)
+      self.assertTrue(lka_t.active)
+      # Move back near line with sustained inward velocity (>= 0.08s debounce) to enter Phase 2.
+      for step in range(6):
+        y -= 0.015
+        for sub in range(5):
+          lka_t.update(_model(left_y=y, right_y=y + 3.6, left_slope=-0.30 / v_ego, right_slope=-0.30 / v_ego),
+                       v_ego=v_ego, steering_angle_deg=0.0, steering_torque=0.0,
+                       model_updated=(sub == 0), current_curvature=0.0002)
+      self.assertTrue(lka_t.straightening)
+      lka_t.update(_model(left_y=y, right_y=y + 3.6, left_slope=-0.30 / v_ego, right_slope=-0.30 / v_ego),
+                   v_ego=v_ego, steering_angle_deg=0.0, steering_torque=touch_trq,
+                   model_updated=False, current_curvature=0.0)
+      self.assertFalse(lka_t.straightening)
+      self.assertFalse(lka_t.active)
 
 
 if __name__ == "__main__":

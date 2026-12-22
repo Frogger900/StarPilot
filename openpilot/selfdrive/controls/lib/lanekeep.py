@@ -38,18 +38,30 @@ ROAD_EDGE_MAX_STD = 0.45
 UNMARKED_EDGE_BUFFER_M = 0.25
 
 # Layer 1: Overdamped Parallel-Line Boundary Controller (no opposing-torque push-up)
-LKA_KP_LAT = 0.45                          # s^-2 gentle position gain
+LKA_KP_LAT = 0.36                          # s^-2 gentle position gain
 LKA_KD_OUT_LAT = 1.15                      # s^-1 strong outward closing-speed damping (d_dot < 0)
-LKA_KD_IN_LAT = 1.80                       # s^-1 overdamped inward receding damping (d_dot >= 0)
-LKA_MAX_LAT_ACCEL = 0.24                   # m/s^2 soft parallel-to-line arrest ceiling
+LKA_KD_IN_LAT = 2.00                       # s^-1 overdamped inward receding damping (d_dot >= 0)
+LKA_MAX_LAT_ACCEL = 0.22                   # m/s^2 soft parallel-to-line arrest ceiling
 LKA_MAX_DELTA_CURV = 0.0018                # 1/m low-speed cap preventing 1/v^2 wheel yank
 LKA_RAIL_HOLD_MIN_LAT_ACCEL = 0.025        # m/s^2 feather-light hold for steady line-riding
 LKA_DEEP_CROSS_START_M = 0.12              # meters over boundary before deep-departure headroom ramps
 LKA_DEEP_CROSS_SPAN_M = 0.18               # depth span over which deep-departure headroom finishes ramping
-LKA_DEEP_CROSS_ACCEL_BONUS = 0.12          # m/s^2 extra headroom up to 0.36 m/s^2 while still drifting out
+LKA_DEEP_CROSS_ACCEL_BONUS = 0.10          # m/s^2 extra headroom up to 0.32 m/s^2 while still drifting out
 LKA_DEEP_CROSS_CURV_BONUS = 0.0010         # 1/m extra curvature cap headroom up to 0.0028 1/m
 LKA_OUTSIDE_CURVE_MAX_LAT_ACCEL = 0.75     # m/s^2 one-way curve rail ceiling when bending away from line
 OUTSIDE_CURVE_RAIL_MIN_CURV = 0.0004       # 1/m minimum geometric bend before curve rail engages
+
+# Phase 2: Gentle Heading-Straightening (hands-off only, prevents cross-lane ping-pong)
+LKA_STRAIGHTEN_KD = 0.80                   # (m/s^2) / (m/s) damping pulling inward speed back toward parallel
+LKA_STRAIGHTEN_D_DOT_START = 0.04          # m/s parallel deadband once back inside the line
+LKA_STRAIGHTEN_ENTRY_D_DOT = 0.06          # m/s minimum inward speed to enter Phase 2
+LKA_STRAIGHTEN_ENTRY_CONFIRM_S = 0.08      # seconds debounce ignoring single-frame vision jitter
+LKA_STRAIGHTEN_ENTRY_OUTSIDE_M = 0.06      # meters outside d_thresh where Phase 2 begins tighter damping
+LKA_STRAIGHTEN_MAX_LAT_ACCEL = 0.16        # m/s^2 capped counter-steer authority (~0.6-0.9 deg at highway speed)
+LKA_STRAIGHTEN_MAX_DELTA_CURV = 0.0012     # 1/m low-speed counter-steer curvature cap
+LKA_STRAIGHTEN_MAX_TIME_S = 2.60           # seconds maximum duration before clean release
+LKA_STRAIGHTEN_MAX_INSIDE_M = 0.50         # meters inside d_thresh maximum before releasing
+LKA_STRAIGHTEN_TAU = 0.08                  # seconds smoothing tau for Phase-2 counter-steer curvature
 
 # Blind-Spot Departure Escalation (BSD_RCTA)
 BSD_KP_LAT = 1.20
@@ -122,11 +134,12 @@ TAU_SMOOTH_SLOW = 0.28
 TAU_SMOOTH_FAST = 0.09
 CLOSING_SPEED_SLOW_MPS = 0.12
 CLOSING_SPEED_FAST_MPS = 0.45
-TAU_RELEASE = 0.08
-TAU_VEL = 0.16
+TAU_RELEASE = 0.06
+TAU_VEL = 0.16               # fallback position-derivative tau when geometry is unavailable
+TAU_VEL_COMP = 1.00          # matched complementary crossover tau when lane-line slope is valid
 TAU_GEOM_FAST = 0.04
-TAU_GEOM_SLOW = 0.20
-MAX_GEOM_HIGHPASS_MPS = 0.60
+TAU_GEOM_SLOW = 1.00
+MAX_GEOM_HIGHPASS_MPS = 0.90
 MIN_GEOM_SPAN_M = 8.0
 MAX_D_DOT_MPS = 1.5
 MIN_TTC_CLOSING_SPEED_MPS = 0.25
@@ -242,10 +255,13 @@ def compute_lka_guided_curvature(
   lka_peak_curvature: float | None = None,
   road_curvature: float = 0.0,
   d_err: float = 0.0,
+  straighten_curvature: float = 0.0,
+  max_straighten_accel: float = LKA_STRAIGHTEN_MAX_LAT_ACCEL,
 ) -> tuple[float, float]:
-  """Compute strictly one-way, zero-ratchet, entry-anchored inward LKA curvature.
+  """Compute entry-anchored inward LKA curvature with optional capped Phase-2 heading straightening.
 
-  - anchor tracks outward steering downward (min in inward coords) so push stays bounded,
+  - anchor tracks outward steering downward (min in inward coords) during Phase 1 so push stays
+    bounded, freezes during Phase-2 counter-steer so straightening never ratchets anchor outward,
     and never climbs inward as LKA steers (preventing cross-lane ratcheting).
   - outside-curve rail blends smoothly from anchor_in up to LKA_OUTSIDE_CURVE_MAX_LAT_ACCEL
     strictly in the inward direction when geometric road_curvature curves away from the line.
@@ -257,9 +273,11 @@ def compute_lka_guided_curvature(
   sign = 1.0 if nudge_right else -1.0
   v2_eff = max(float(v_ego) * float(v_ego), 25.0)
   max_inward_push = max(0.0, float(max_inward_accel)) / v2_eff
+  max_straighten_curv = min(max(0.0, float(max_straighten_accel)) / v2_eff, LKA_STRAIGHTEN_MAX_DELTA_CURV)
+  str_out = min(max_straighten_curv, max(0.0, float(straighten_curvature)))
 
   cur_in = sign * float(current_curvature)
-  anchor_in = min(sign * float(anchor_curvature), cur_in)
+  anchor_in = sign * float(anchor_curvature) if str_out > 0.0 else min(sign * float(anchor_curvature), cur_in)
 
   road_in = max(0.0, sign * float(road_curvature))
   max_curve_rail = LKA_OUTSIDE_CURVE_MAX_LAT_ACCEL / v2_eff
@@ -271,7 +289,7 @@ def compute_lka_guided_curvature(
     rail_base_in = anchor_in
 
   lka_inward = max(0.0, sign * float(lka_desired_curvature))
-  desired_in = rail_base_in + min(max_inward_push, lka_inward)
+  desired_in = rail_base_in + min(max_inward_push, lka_inward) - str_out
 
   peak_in = anchor_in if lka_peak_curvature is None else max(anchor_in, sign * float(lka_peak_curvature))
   if cur_in > peak_in + 1e-4:
@@ -289,7 +307,9 @@ class LaneKeepController:
     # Public outputs
     self.active = False
     self.nudge_active = False
+    self.straightening = False
     self.desired_curvature = 0.0
+    self.straighten_curvature = 0.0
     self.guided_curvature = 0.0
     self.desired_lat_accel = 0.0
     self.left_line_state = 0   # 0: Off, 1: White, 3: Amber
@@ -303,10 +323,15 @@ class LaneKeepController:
 
     # Internal tracking
     self._prev_curvature = 0.0
+    self._prev_straighten_curvature = 0.0
     self._prev_d_left: float | None = None
     self._prev_d_right: float | None = None
     self._d_dot_pos_left = 0.0
     self._d_dot_pos_right = 0.0
+    self._d_dot_pos_lp_left = 0.0
+    self._d_dot_pos_lp_right = 0.0
+    self._vel_samples_left = 0
+    self._vel_samples_right = 0
     self._geom_fast_left = 0.0
     self._geom_slow_left = 0.0
     self._geom_fast_right = 0.0
@@ -329,6 +354,9 @@ class LaneKeepController:
     self._left_yellow_hold = 0.0
     self._right_yellow_hold = 0.0
     self._nudge_side: str | None = None
+    self._straighten_side: str | None = None
+    self._straighten_entry_timer = 0.0
+    self._straighten_timer = 0.0
     self._episode_timer = 0.0
     self._recede_confirm_timer = 0.0
     self._episode_min_d: float | None = None
@@ -409,6 +437,8 @@ class LaneKeepController:
     alpha_gs = float(dt_m / (TAU_GEOM_SLOW + dt_m))
     prev_d = self._prev_d_left if side == "left" else self._prev_d_right
     d_dot_pos = self._d_dot_pos_left if side == "left" else self._d_dot_pos_right
+    d_dot_pos_lp = self._d_dot_pos_lp_left if side == "left" else self._d_dot_pos_lp_right
+    vel_samples = self._vel_samples_left if side == "left" else self._vel_samples_right
     gf = self._geom_fast_left if side == "left" else self._geom_fast_right
     gs = self._geom_slow_left if side == "left" else self._geom_slow_right
     g_valid = self._geom_valid_left if side == "left" else self._geom_valid_right
@@ -416,6 +446,8 @@ class LaneKeepController:
     if not visible:
       prev_d = None
       d_dot_pos = 0.0
+      d_dot_pos_lp = 0.0
+      vel_samples = 0
       gf = 0.0
       gs = 0.0
       g_valid = False
@@ -424,6 +456,9 @@ class LaneKeepController:
       if prev_d is not None:
         raw_d = float(np.clip((d - prev_d) / dt_m, -MAX_D_DOT_MPS, MAX_D_DOT_MPS))
         d_dot_pos = (1.0 - alpha_pos) * d_dot_pos + alpha_pos * raw_d
+        vel_samples += 1
+        alpha_comp = max(float(dt_m / (TAU_VEL_COMP + dt_m)), 1.0 / (vel_samples + 2))
+        d_dot_pos_lp = (1.0 - alpha_comp) * d_dot_pos_lp + alpha_comp * raw_d
       prev_d = d
       if geom_vel is not None:
         gv = float(np.clip(geom_vel, -MAX_D_DOT_MPS, MAX_D_DOT_MPS))
@@ -435,7 +470,7 @@ class LaneKeepController:
           gf = (1.0 - alpha_gf) * gf + alpha_gf * gv
           gs = (1.0 - alpha_gs) * gs + alpha_gs * gv
         highpass = float(np.clip(gf - gs, -MAX_GEOM_HIGHPASS_MPS, MAX_GEOM_HIGHPASS_MPS))
-        d_dot_eff = float(np.clip(d_dot_pos + highpass, -MAX_D_DOT_MPS, MAX_D_DOT_MPS))
+        d_dot_eff = float(np.clip(d_dot_pos_lp + highpass, -MAX_D_DOT_MPS, MAX_D_DOT_MPS))
       else:
         gf = 0.0
         gs = 0.0
@@ -445,6 +480,8 @@ class LaneKeepController:
     if side == "left":
       self._prev_d_left = prev_d
       self._d_dot_pos_left = d_dot_pos
+      self._d_dot_pos_lp_left = d_dot_pos_lp
+      self._vel_samples_left = vel_samples
       self._geom_fast_left = gf
       self._geom_slow_left = gs
       self._geom_valid_left = g_valid
@@ -452,6 +489,8 @@ class LaneKeepController:
     else:
       self._prev_d_right = prev_d
       self._d_dot_pos_right = d_dot_pos
+      self._d_dot_pos_lp_right = d_dot_pos_lp
+      self._vel_samples_right = vel_samples
       self._geom_fast_right = gf
       self._geom_slow_right = gs
       self._geom_valid_right = g_valid
@@ -460,7 +499,9 @@ class LaneKeepController:
   def reset(self, full: bool = False):
     self.active = False
     self.nudge_active = False
+    self.straightening = False
     self.desired_curvature = 0.0
+    self.straighten_curvature = 0.0
     self.guided_curvature = 0.0
     self.desired_lat_accel = 0.0
     self.left_line_state = 0
@@ -472,10 +513,15 @@ class LaneKeepController:
     self.active_d_err = 0.0
     self.bsd_escalation_active = False
     self._prev_curvature = 0.0
+    self._prev_straighten_curvature = 0.0
     self._prev_d_left = None
     self._prev_d_right = None
     self._d_dot_pos_left = 0.0
     self._d_dot_pos_right = 0.0
+    self._d_dot_pos_lp_left = 0.0
+    self._d_dot_pos_lp_right = 0.0
+    self._vel_samples_left = 0
+    self._vel_samples_right = 0
     self._geom_fast_left = 0.0
     self._geom_slow_left = 0.0
     self._geom_fast_right = 0.0
@@ -498,6 +544,9 @@ class LaneKeepController:
     self._left_yellow_hold = 0.0
     self._right_yellow_hold = 0.0
     self._nudge_side = None
+    self._straighten_side = None
+    self._straighten_entry_timer = 0.0
+    self._straighten_timer = 0.0
     self._episode_timer = 0.0
     self._recede_confirm_timer = 0.0
     self._episode_min_d = None
@@ -653,6 +702,10 @@ class LaneKeepController:
     if all_blinkers_suppressed:
       self._d_dot_pos_left = 0.0
       self._d_dot_pos_right = 0.0
+      self._d_dot_pos_lp_left = 0.0
+      self._d_dot_pos_lp_right = 0.0
+      self._vel_samples_left = 0
+      self._vel_samples_right = 0
       self._geom_fast_left = self._geom_slow_left = 0.0
       self._geom_fast_right = self._geom_slow_right = 0.0
       self._geom_valid_left = self._geom_valid_right = False
@@ -790,9 +843,9 @@ class LaneKeepController:
       self._recede_cooldown_right, self._recede_elapsed_right, right_line_visible, d_right, d_thresh_right, d_dot_right, dt
     )
 
-    if raw_trigger_left_line or self._nudge_side == "left" or self.desired_curvature > ACTIVE_CURVATURE_EPS:
+    if raw_trigger_left_line or self._nudge_side == "left" or self._straighten_side == "left" or self.desired_curvature > ACTIVE_CURVATURE_EPS:
       candidate_side = "left"
-    elif raw_trigger_right_line or self._nudge_side == "right" or self.desired_curvature < -ACTIVE_CURVATURE_EPS:
+    elif raw_trigger_right_line or self._nudge_side == "right" or self._straighten_side == "right" or self.desired_curvature < -ACTIVE_CURVATURE_EPS:
       candidate_side = "right"
     else:
       candidate_side = None
@@ -947,14 +1000,109 @@ class LaneKeepController:
       elif trigger_right_line:
         active_nudge_side = "right"
 
-    is_hands_off = (not torque_unit_nm) and (not bsd_active_side) and (self._opposing_torque_filt < 35.0) and (not steering_pressed)
+    is_hands_off = (
+      (not torque_unit_nm) and (not bsd_active_side) and
+      (self._opposing_torque_filt < 35.0) and (abs(steering_torque) < 40.0) and (not steering_pressed)
+    )
     recede_speed = LKA_HANDS_OFF_RECEDE_RELEASE_SPEED_MPS if is_hands_off else LKA_RECEDE_RELEASE_SPEED_MPS
     recede_confirm = LKA_HANDS_OFF_RECEDE_RELEASE_CONFIRM_S if is_hands_off else LKA_RECEDE_RELEASE_CONFIRM_S
     recede_progress = LKA_HANDS_OFF_RECEDE_RELEASE_PROGRESS_M if is_hands_off else LKA_RECEDE_RELEASE_PROGRESS_M
     recede_max_outside = LKA_HANDS_OFF_RECEDE_RELEASE_MAX_OUTSIDE_M if is_hands_off else LKA_RECEDE_RELEASE_MAX_OUTSIDE_M
     near_thresh_recede_speed = 0.12 if is_hands_off else 0.06
 
-    if active_nudge_side is not None and self._nudge_side == active_nudge_side:
+    # Phase 2 entry: hands-off recovery with excess inward velocity (never lose episode while Phase 1 unwinds).
+    straighten_just_entered = False
+    p_side = self._nudge_side or (self._entry_side if self.active else None)
+    if (
+      is_hands_off and not driver_override and not post_arrest_release and not inward_pause and
+      not self._lockout and not steer_suppressed and
+      p_side is not None and self._straighten_side is None
+    ):
+      p_d = d_left if p_side == "left" else d_right
+      p_d_dot = d_dot_left if p_side == "left" else d_dot_right
+      p_d_thresh = d_thresh_left if p_side == "left" else d_thresh_right
+      p_hyst = left_hyst if p_side == "left" else right_hyst
+      p_outside_curve = ((1.0 if p_side == "left" else -1.0) * self.road_curvature) >= OUTSIDE_CURVE_RAIL_MIN_CURV
+      entry_dd = float(np.interp(
+        p_d,
+        (p_d_thresh - 0.25, p_d_thresh - LKA_STRAIGHTEN_ENTRY_OUTSIDE_M),
+        (0.14, LKA_STRAIGHTEN_ENTRY_D_DOT),
+      ))
+      want_straighten = (
+        (not (p_outside_curve and p_d < p_d_thresh + 0.02)) and
+        (p_d_dot > entry_dd) and (
+          (self._episode_timer >= 0.15 and self._episode_min_d is not None and (p_d - self._episode_min_d) >= 0.03) or
+          (p_d > p_d_thresh + p_hyst)
+        )
+      )
+      self._straighten_entry_timer = (self._straighten_entry_timer + dt) if want_straighten else 0.0
+      if self._straighten_entry_timer >= LKA_STRAIGHTEN_ENTRY_CONFIRM_S - 1e-6:
+        self._straighten_side = p_side
+        self._straighten_timer = 0.0
+        self._straighten_entry_timer = 0.0
+        straighten_just_entered = True
+    else:
+      self._straighten_entry_timer = 0.0
+      if not is_hands_off:
+        self._straighten_side = None
+        self._straighten_timer = 0.0
+
+    # Phase 2 heading-straightening state machine (gentle capped counter-steer back toward parallel).
+    target_straighten = 0.0
+    straighten_finished = False
+    if self._straighten_side is not None:
+      s_side = self._straighten_side
+      s_vis = left_line_visible if s_side == "left" else right_line_visible
+      s_d = d_left if s_side == "left" else d_right
+      s_d_dot = d_dot_left if s_side == "left" else d_dot_right
+      s_d_thresh = d_thresh_left if s_side == "left" else d_thresh_right
+      s_blinker_sup = left_blinker_suppressed if s_side == "left" else right_blinker_suppressed
+      straighten_driver_touch = (
+        steering_pressed or
+        (abs(steering_torque) >= POST_ARREST_INWARD_CAN_TORQUE if not torque_unit_nm else abs(steering_torque) > OVERRIDE_TORQUE_THRESHOLD)
+      )
+      if s_vis and ((s_d < s_d_thresh and s_d_dot < -0.02) or (s_d < s_d_thresh - 0.02 and s_d_dot <= 0.01)):
+        # Re-drifted outward or stalled outside the line -> hand back cleanly to Phase 1.
+        self._straighten_side = None
+        self._straighten_timer = 0.0
+        target_straighten = 0.0
+      elif (
+        not s_vis or s_blinker_sup or steer_suppressed or self._lockout or
+        driver_override or inward_pause or post_arrest_release or
+        (not straighten_just_entered and straighten_driver_touch) or
+        self._straighten_timer >= LKA_STRAIGHTEN_MAX_TIME_S or
+        s_d > s_d_thresh + LKA_STRAIGHTEN_MAX_INSIDE_M or
+        (not straighten_just_entered and s_d_dot <= LKA_STRAIGHTEN_D_DOT_START and s_d >= s_d_thresh - 0.02)
+      ):
+        if not driver_override:
+          if s_side == "left":
+            self._recede_cooldown_left = LKA_RECEDE_RELEASE_COOLDOWN_S
+            self._recede_elapsed_left = 0.0
+          else:
+            self._recede_cooldown_right = LKA_RECEDE_RELEASE_COOLDOWN_S
+            self._recede_elapsed_right = 0.0
+        self._straighten_side = None
+        self._straighten_timer = 0.0
+        target_straighten = 0.0
+        self._prev_straighten_curvature = 0.0
+        self.desired_curvature = 0.0
+        self._prev_curvature = 0.0
+        straighten_finished = True
+      else:
+        self._straighten_timer += dt
+        target_dd = float(np.interp(
+          s_d,
+          (s_d_thresh - 0.25, s_d_thresh - LKA_STRAIGHTEN_ENTRY_OUTSIDE_M, s_d_thresh + 0.04),
+          (0.16, 0.09, LKA_STRAIGHTEN_D_DOT_START),
+        ))
+        str_lat = float(np.clip(
+          LKA_STRAIGHTEN_KD * max(0.0, s_d_dot - target_dd),
+          0.0, min(LKA_STRAIGHTEN_MAX_LAT_ACCEL, LKA_STRAIGHTEN_MAX_DELTA_CURV * v2_eff),
+        ))
+        target_straighten = float(str_lat / v2_eff)
+
+    skip_recede_release = bool(self._straighten_side is not None or straighten_finished)
+    if not skip_recede_release and active_nudge_side is not None and self._nudge_side == active_nudge_side:
       cur_d = d_left if active_nudge_side == "left" else d_right
       cur_d_dot = d_dot_left if active_nudge_side == "left" else d_dot_right
       cur_d_thresh = d_thresh_left if active_nudge_side == "left" else d_thresh_right
@@ -985,10 +1133,10 @@ class LaneKeepController:
           self._recede_elapsed_right = 0.0
         self._recede_confirm_timer = 0.0
         self._episode_min_d = None
-    elif active_nudge_side is not None:
+    elif active_nudge_side is not None and not skip_recede_release:
       self._episode_min_d = d_left if active_nudge_side == "left" else d_right
       self._recede_confirm_timer = 0.0
-    else:
+    elif not skip_recede_release:
       self._episode_min_d = None
       self._recede_confirm_timer = 0.0
 
@@ -998,7 +1146,11 @@ class LaneKeepController:
     self.active_d_err = 0.0
     active_d_dot = 0.0
 
-    if not driver_override and not post_arrest_release and not inward_pause and not recede_release and active_nudge_side is not None and not self._lockout:
+    if (
+      not driver_override and not post_arrest_release and not inward_pause and
+      not recede_release and not skip_recede_release and
+      active_nudge_side is not None and not self._lockout
+    ):
       is_left_nudge = active_nudge_side == "left"
       is_right_nudge = active_nudge_side == "right"
       cur_d = d_left if is_left_nudge else d_right
@@ -1013,14 +1165,20 @@ class LaneKeepController:
       d_err = max(0.0, d_lim - cur_d, sustain_err)
       self.active_d_err = max(0.0, cur_d_thresh - cur_d)
 
-      if not bsd_active_side and self.active_d_err > LKA_DEEP_CROSS_START_M and active_d_dot < -0.05:
+      if not bsd_active_side and self.active_d_err > LKA_DEEP_CROSS_START_M and active_d_dot < -0.08:
         deep_frac = float(np.clip((self.active_d_err - LKA_DEEP_CROSS_START_M) / LKA_DEEP_CROSS_SPAN_M, 0.0, 1.0))
         eff_accel_cap = min(accel_cap + deep_frac * LKA_DEEP_CROSS_ACCEL_BONUS,
                             (curv_cap + deep_frac * LKA_DEEP_CROSS_CURV_BONUS) * v2_eff)
         self.inward_accel_cap = eff_accel_cap
 
+      outside_curve_active = ((1.0 if is_left_nudge else -1.0) * self.road_curvature) >= OUTSIDE_CURVE_RAIL_MIN_CURV
+      kp_eff = (
+        kp_lat
+        if (bsd_active_side or (outside_curve_active and cur_d < cur_d_thresh))
+        else kp_lat * float(np.clip(1.0 - max(0.0, active_d_dot) / 0.12, 0.0, 1.0))
+      )
       kd = kd_out if active_d_dot < 0.0 else kd_in
-      raw_lat = kp_lat * d_err - kd * active_d_dot
+      raw_lat = kp_eff * d_err - kd * active_d_dot
       rail_hold_lat = min(LKA_RAIL_HOLD_MIN_LAT_ACCEL, max(0.0, (d_lim - cur_d) / 0.10) * LKA_RAIL_HOLD_MIN_LAT_ACCEL)
       cmd_lat = min(eff_accel_cap, max(rail_hold_lat, raw_lat))
       # Positive curvature turns RIGHT away from left lane line; negative turns LEFT away from right line.
@@ -1072,12 +1230,17 @@ class LaneKeepController:
 
     if all_blinkers_suppressed:
       self.nudge_active = False
+      self.straightening = False
       self.active = False
       self.desired_curvature = 0.0
+      self.straighten_curvature = 0.0
       self.guided_curvature = 0.0 if current_curvature is None else float(current_curvature)
       self._prev_curvature = 0.0
+      self._prev_straighten_curvature = 0.0
       self.desired_lat_accel = 0.0
       self._nudge_side = None
+      self._straighten_side = None
+      self._straighten_timer = 0.0
       self._episode_timer = 0.0
       self._recede_confirm_timer = 0.0
       self._pos_left_timer = 0.0
@@ -1096,9 +1259,10 @@ class LaneKeepController:
       return
 
     self.nudge_active = bool(actively_nudging and not override_active and not self._lockout)
+    self.straightening = bool(self._straighten_side is not None)
 
     # Asymmetric envelope smoothing (closing-speed adaptive onset, crisp release)
-    if override_active or recede_release:
+    if override_active or recede_release or straighten_finished:
       self.desired_curvature = 0.0
     else:
       if abs(target_curvature) > abs(self._prev_curvature) and (target_curvature * self._prev_curvature >= 0.0):
@@ -1115,11 +1279,20 @@ class LaneKeepController:
       if abs(target_curvature) == 0.0 and abs(self.desired_curvature) <= ACTIVE_CURVATURE_EPS:
         self.desired_curvature = 0.0
     self._prev_curvature = self.desired_curvature
+
+    if self.straightening:
+      alpha_str = float(dt / (LKA_STRAIGHTEN_TAU + dt))
+      self.straighten_curvature = (1.0 - alpha_str) * self._prev_straighten_curvature + alpha_str * target_straighten
+    else:
+      self.straighten_curvature = 0.0
+    self._prev_straighten_curvature = self.straighten_curvature
     self.desired_lat_accel = float(self.desired_curvature * (v_ego * v_ego))
 
     # Active state & cluster line visibility (>= 1.0s minimum amber hold)
-    self.active = bool(self.nudge_active or abs(self.desired_curvature) > ACTIVE_CURVATURE_EPS)
-    if (is_left_nudge and self.nudge_active) or (self.active and self.desired_curvature > ACTIVE_CURVATURE_EPS):
+    self.active = bool(self.nudge_active or abs(self.desired_curvature) > ACTIVE_CURVATURE_EPS or self.straightening)
+    if self.straightening:
+      active_side = self._straighten_side
+    elif (is_left_nudge and self.nudge_active) or (self.active and self.desired_curvature > ACTIVE_CURVATURE_EPS):
       active_side = "left"
     elif (is_right_nudge and self.nudge_active) or (self.active and self.desired_curvature < -ACTIVE_CURVATURE_EPS):
       active_side = "right"
@@ -1150,7 +1323,10 @@ class LaneKeepController:
       return
 
     if self.active:
-      nudge_right = (self.desired_curvature > 0.0) or (self.desired_curvature == 0.0 and self.left_line_state == 3)
+      if active_side is not None:
+        nudge_right = active_side == "left"
+      else:
+        nudge_right = (self.desired_curvature > 0.0) or (self.desired_curvature == 0.0 and self.left_line_state == 3)
       cur_lka_side = "left" if nudge_right else "right"
       if not self._was_active or self._entry_side != cur_lka_side:
         self._entry_curvature = float(current_curvature)
@@ -1167,9 +1343,11 @@ class LaneKeepController:
         lka_peak_curvature=self._peak_curvature,
         road_curvature=self.road_curvature,
         d_err=self.active_d_err,
+        straighten_curvature=self.straighten_curvature,
       )
       self._entry_curvature = updated_anchor
-      self._peak_curvature = max(self._peak_curvature, guided) if nudge_right else min(self._peak_curvature, guided)
+      if not self.straightening:
+        self._peak_curvature = max(self._peak_curvature, guided) if nudge_right else min(self._peak_curvature, guided)
       self.guided_curvature = guided
     else:
       self._entry_curvature = 0.0

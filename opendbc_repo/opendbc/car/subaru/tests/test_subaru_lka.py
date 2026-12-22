@@ -963,6 +963,29 @@ class TestSubaruLka(unittest.TestCase):
       self.assertLessEqual(abs(decoded['LKAS_Output'] - st_cap.out.steeringAngleDeg), 0.71,
                            f"Pillow cap exceeded at v={v_mps}: {decoded['LKAS_Output']}")
 
+    # 1b. Outward unwind / Phase-2 straightening stays bounded within LKA_PILLOW_BASE_LEAD_DEG (0.45 deg)
+    #     ahead of measured angle when not yielding.
+    for v_mps in (9.0, 29.0):
+      _, c_str, cmd_str, st_str = setup_controller(CAR.SUBARU_LEGACY_2025)
+      st_str.lka_armed = True
+      st_str.out.cruiseState.available = True
+      st_str.out.gearShifter = structs.CarState.GearShifter.drive
+      st_str.out.standstill = False
+      st_str.out.vEgo = v_mps
+      st_str.out.vEgoRaw = v_mps
+      st_str.out.steeringAngleDeg = 0.0
+      st_str.out.steeringRateDeg = 0.0
+      st_str.out.steeringTorque = 0.0
+      cmd_str.enabled = False
+      cmd_str.latActive = True
+      cmd_str.hudControl.leftLaneDepart = True
+      cmd_str.actuators.steeringAngleDeg = 5.0  # outward (opposite left-line inward sign -1)
+      for _ in range(30):
+        _, decoded = step(c_str, cmd_str, st_str)
+      self.assertFalse(c_str.lka_steer.yielding)
+      self.assertLessEqual(decoded['LKAS_Output'] - st_str.out.steeringAngleDeg, 0.46,
+                           f"Outward unwind pillow cap exceeded at v={v_mps}: {decoded['LKAS_Output']}")
+
     # 2. Elastic cushion + smooth outward yield behind driver hands (no hard snap at 180 CAN).
     _, c_y, cmd_y, st_y = setup_controller(CAR.SUBARU_LEGACY_2025)
     st_y.lka_armed = True
