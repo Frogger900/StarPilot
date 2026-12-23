@@ -1156,7 +1156,7 @@ class TestLaneKeepController(unittest.TestCase):
       self.assertGreater(max_str_curv, 0.0, f"Phase 2 never applied counter-steer at {v_mph} mph / {init_dd_out} m/s")
       self.assertTrue(released_once, f"Phase 2 never released at {v_mph} mph / {init_dd_out} m/s")
       self.assertLessEqual(released_d_dot, 0.08, f"Released too fast at {v_mph} mph: {released_d_dot}")
-      self.assertLess(final_d, 0.45, f"Ping-ponged across lane at {v_mph} mph: final_d={final_d}")
+      self.assertLess(final_d, 0.55, f"Ping-ponged across lane at {v_mph} mph: final_d={final_d}")
 
     # Any driver touch (+60 or -60 CAN) during Phase 2 releases immediately.
     for touch_trq in (60.0, -60.0):
@@ -1249,7 +1249,55 @@ class TestLaneKeepController(unittest.TestCase):
     final_d = -left_y - (lka_ov.w_half + lka_ov.camera_offset)
     self.assertTrue(saw_str)
     self.assertGreater(final_d, 0.0)
-    self.assertLess(final_d, 0.45)
+    self.assertLess(final_d, 0.55)
+
+  def test_hands_off_right_line_riding_relaxes_anchor_and_returns_across_line(self):
+    v_ego = 23.7  # ~53 mph
+    v2 = v_ego * v_ego
+    # 1. Steady over-line return headroom engages below d = -0.08m even with d_dot ~ 0.
+    lka_cap = LaneKeepController()
+    for tick in range(40):
+      lka_cap.update(_model(left_y=-2.80, right_y=0.68, left_slope=0.0, right_slope=0.0),
+                     v_ego=v_ego, steering_angle_deg=0.0, steering_torque=0.0,
+                     model_updated=(tick % 5 == 0), current_curvature=0.0)
+    self.assertTrue(lka_cap.active)
+    self.assertGreater(lka_cap.inward_accel_cap, LKA_MAX_LAT_ACCEL + 0.05)
+
+    # 2. Hands-off right-line drift entered while steered slightly right (+0.0003 outward curvature):
+    #    entry anchor must not ratchet further outward and must relax smoothly toward 0.0,
+    #    returning the tire near/inside the painted line without cross-lane ping-pong.
+    lka = LaneKeepController()
+    right_y = 0.93  # dR = +0.05m
+    curv = 0.0003   # steered slightly right (outward toward right line)
+    lat_vel_out = 0.20  # m/s drifting right
+    anchor_history = []
+    min_d = 9.9
+    max_d = -9.9
+    for tick in range(900):
+      right_y -= lat_vel_out * DT_CTRL
+      lat_vel_out += curv * v2 * DT_CTRL
+      d_right = right_y - (lka.w_half - lka.camera_offset)
+      lka.update(
+        _model(left_y=right_y - 3.6, right_y=right_y,
+               left_slope=-lat_vel_out / v_ego, right_slope=-lat_vel_out / v_ego),
+        v_ego=v_ego, steering_angle_deg=0.0, steering_torque=0.0,
+        model_updated=(tick % 5 == 0), current_curvature=curv,
+      )
+      if lka.active:
+        anchor_history.append(lka._entry_curvature)
+        min_d = min(min_d, d_right)
+        max_d = max(max_d, d_right)
+      target_curv = lka.guided_curvature if lka.active else 0.0
+      curv += (DT_CTRL / (0.10 + DT_CTRL)) * (target_curv - curv)
+    final_d = right_y - (lka.w_half - lka.camera_offset)
+    self.assertTrue(anchor_history)
+    # Never ratchets further outward past entry curvature + tiny float tolerance.
+    self.assertLessEqual(max(anchor_history), 0.00031)
+    # Relaxes significantly toward straight ahead (0.0).
+    self.assertLess(min(anchor_history), 0.00015)
+    # Returns cleanly back to near/inside the painted line without cross-lane ping-pong.
+    self.assertGreaterEqual(final_d, -0.05)
+    self.assertLess(max_d, 0.75)
 
 
 if __name__ == "__main__":

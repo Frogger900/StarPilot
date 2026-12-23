@@ -54,8 +54,13 @@ LKA_FAST_CLOSE_ACCEL_BONUS = 0.28          # m/s^2 extra headroom up to 0.50 m/s
 LKA_FAST_CLOSE_CURV_BONUS = 0.0020         # 1/m extra low-speed curvature headroom up to 0.0038 1/m
 LKA_STEEP_MAX_LAT_ACCEL = 0.50             # m/s^2 combined non-BSD ceiling (< BSD_MAX_LAT_ACCEL = 0.55)
 LKA_STEEP_MAX_DELTA_CURV = 0.0038          # 1/m combined non-BSD low-speed curvature ceiling
-LKA_OVER_LINE_KP_LAT = 0.48                # s^-2 gentle return pull while tire is still over the line (d < 0)
-LKA_OVER_LINE_KD_IN_LAT = 1.15             # s^-1 return damping while still over the line (~0.18 m/s climb back in)
+LKA_OVER_LINE_KP_LAT = 0.68                # s^-2 gentle return pull while tire is still over the line (d < 0)
+LKA_OVER_LINE_KD_IN_LAT = 1.25             # s^-1 return damping while still over the line (~0.18 m/s climb back in)
+LKA_OVER_LINE_CAP_START_M = 0.08           # meters past line before steady over-line return headroom ramps
+LKA_OVER_LINE_CAP_SPAN_M = 0.22            # reaches full steady over-line headroom by -0.30 m
+LKA_OVER_LINE_ACCEL_BONUS = 0.14           # m/s^2 steady over-line headroom up to 0.36 m/s^2
+LKA_OVER_LINE_CURV_BONUS = 0.0012          # 1/m steady over-line curvature headroom up to 0.0030 1/m
+LKA_HANDS_OFF_ANCHOR_ZERO_TAU_S = 0.50     # s: relax outward-angled hands-off entry anchor smoothly to straight (0)
 LKA_OUTSIDE_CURVE_MAX_LAT_ACCEL = 0.75     # m/s^2 one-way curve rail ceiling when bending away from line
 OUTSIDE_CURVE_RAIL_MIN_CURV = 0.0004       # 1/m minimum geometric bend before curve rail engages
 
@@ -143,6 +148,7 @@ TAU_SMOOTH_FAST = 0.07
 CLOSING_SPEED_SLOW_MPS = 0.12
 CLOSING_SPEED_FAST_MPS = 0.45
 TAU_RELEASE = 0.06
+TAU_OVER_LINE_UNWIND = 0.28
 TAU_VEL = 0.16               # fallback position-derivative tau when geometry is unavailable
 TAU_VEL_COMP = 1.00          # matched complementary crossover tau when lane-line slope is valid
 TAU_GEOM_FAST = 0.04
@@ -265,6 +271,7 @@ def compute_lka_guided_curvature(
   d_err: float = 0.0,
   straighten_curvature: float = 0.0,
   max_straighten_accel: float = LKA_STRAIGHTEN_MAX_LAT_ACCEL,
+  allow_outward_anchor_track: bool = True,
 ) -> tuple[float, float]:
   """Compute entry-anchored inward LKA curvature with optional capped Phase-2 heading straightening.
 
@@ -285,7 +292,8 @@ def compute_lka_guided_curvature(
   str_out = min(max_straighten_curv, max(0.0, float(straighten_curvature)))
 
   cur_in = sign * float(current_curvature)
-  anchor_in = sign * float(anchor_curvature) if str_out > 0.0 else min(sign * float(anchor_curvature), cur_in)
+  freeze_anchor = (str_out > 0.0) or (not allow_outward_anchor_track)
+  anchor_in = sign * float(anchor_curvature) if freeze_anchor else min(sign * float(anchor_curvature), cur_in)
 
   road_in = max(0.0, sign * float(road_curvature))
   max_curve_rail = LKA_OUTSIDE_CURVE_MAX_LAT_ACCEL / v2_eff
@@ -1174,9 +1182,21 @@ class LaneKeepController:
           float(np.clip((self.active_d_err - LKA_DEEP_CROSS_START_M) / LKA_DEEP_CROSS_SPAN_M, 0.0, 1.0))
           if (self.active_d_err > LKA_DEEP_CROSS_START_M and active_d_dot < -0.08) else 0.0
         )
-        if fast_frac > 0.0 or deep_frac > 0.0:
-          boost_accel = max(fast_frac * LKA_FAST_CLOSE_ACCEL_BONUS, deep_frac * LKA_DEEP_CROSS_ACCEL_BONUS)
-          boost_curv = max(fast_frac * LKA_FAST_CLOSE_CURV_BONUS, deep_frac * LKA_DEEP_CROSS_CURV_BONUS)
+        over_line_frac = (
+          float(np.clip((-cur_d - LKA_OVER_LINE_CAP_START_M) / LKA_OVER_LINE_CAP_SPAN_M, 0.0, 1.0))
+          if (cur_d < -LKA_OVER_LINE_CAP_START_M and active_d_dot <= 0.05) else 0.0
+        )
+        if fast_frac > 0.0 or deep_frac > 0.0 or over_line_frac > 0.0:
+          boost_accel = max(
+            fast_frac * LKA_FAST_CLOSE_ACCEL_BONUS,
+            deep_frac * LKA_DEEP_CROSS_ACCEL_BONUS,
+            over_line_frac * LKA_OVER_LINE_ACCEL_BONUS,
+          )
+          boost_curv = max(
+            fast_frac * LKA_FAST_CLOSE_CURV_BONUS,
+            deep_frac * LKA_DEEP_CROSS_CURV_BONUS,
+            over_line_frac * LKA_OVER_LINE_CURV_BONUS,
+          )
           eff_accel_cap = min(
             min(LKA_STEEP_MAX_LAT_ACCEL, accel_cap + boost_accel),
             min(LKA_STEEP_MAX_DELTA_CURV, curv_cap + boost_curv) * v2_eff,
@@ -1287,6 +1307,8 @@ class LaneKeepController:
           closing_speed = max(0.0, -active_d_dot) if actively_nudging else 0.0
           tau = float(np.interp(closing_speed, (CLOSING_SPEED_SLOW_MPS, CLOSING_SPEED_FAST_MPS),
                                 (TAU_SMOOTH_SLOW, TAU_SMOOTH_FAST)))
+      elif actively_nudging and cur_d < 0.02:
+        tau = float(np.interp(cur_d, (-0.12, 0.02), (TAU_OVER_LINE_UNWIND, TAU_RELEASE)))
       else:
         tau = TAU_RELEASE
       alpha = float(dt / (tau + dt))
@@ -1347,6 +1369,12 @@ class LaneKeepController:
         self._entry_curvature = float(current_curvature)
         self._peak_curvature = float(current_curvature)
         self._entry_side = cur_lka_side
+      if is_hands_off and not self.straightening and self.active_d_err > 0.0:
+        in_sign = 1.0 if nudge_right else -1.0
+        entry_in = in_sign * self._entry_curvature
+        if entry_in < 0.0:
+          alpha_a = float(dt / (LKA_HANDS_OFF_ANCHOR_ZERO_TAU_S + dt))
+          self._entry_curvature = in_sign * (entry_in * (1.0 - alpha_a))
       guided, updated_anchor = compute_lka_guided_curvature(
         current_curvature=float(current_curvature),
         anchor_curvature=self._entry_curvature,
@@ -1359,6 +1387,7 @@ class LaneKeepController:
         road_curvature=self.road_curvature,
         d_err=self.active_d_err,
         straighten_curvature=self.straighten_curvature,
+        allow_outward_anchor_track=not is_hands_off,
       )
       self._entry_curvature = updated_anchor
       if not self.straightening:

@@ -31,6 +31,14 @@ LKA_ANGLE_LIMITS = AngleSteeringLimits(
   ([0., 5., 15., 35.], [0.20, 0.14, 0.11, 0.08]),
   ([0., 5., 15., 35.], [0.26, 0.19, 0.15, 0.10]),
 )
+LKA_HANDS_OFF_ANGLE_LIMITS = AngleSteeringLimits(
+  545,
+  ([0., 5., 15., 35.], [0.13, 0.09, 0.065, 0.045]),
+  ([0., 5., 15., 35.], [0.16, 0.11, 0.080, 0.055]),
+)
+LKA_ONSET_RAMP_STEP = 0.03
+LKA_HANDS_OFF_TORQUE_BP = (25.0, 50.0)
+LKA_HANDS_OFF_DEMAND_BP = (1.8, 3.0)
 LKA_BSD_ANGLE_LIMITS = AngleSteeringLimits(
   545,
   ([0., 5., 15., 35.], [0.34, 0.26, 0.20, 0.12]),
@@ -125,8 +133,9 @@ class SubaruLkaSteeringController:
     if inward_sign == 0.0:
       self.yielding = False
       raw_angle = apply_std_steer_angle_limits(angle_target, apply_angle_last, v_ego_raw, meas_angle, True, lka_limits)
-      self.rate_ramp = min(1.0, self.rate_ramp + (0.08 if bsd else 0.05))
-      return apply_angle_last + self.rate_ramp * (raw_angle - apply_angle_last)
+      self.rate_ramp = min(1.0, self.rate_ramp + (0.08 if bsd else LKA_ONSET_RAMP_STEP))
+      ramp_eff = self.rate_ramp if bsd else (self.rate_ramp * self.rate_ramp)
+      return apply_angle_last + ramp_eff * (raw_angle - apply_angle_last)
 
     s = 1.0 if inward_sign > 0.0 else -1.0
     target_in = s * float(angle_target)
@@ -166,6 +175,25 @@ class SubaruLkaSteeringController:
       self.rate_ramp = 1.0
       return apply_std_steer_angle_limits(shaped_target, apply_angle_last, v_ego_raw, meas_angle, True, LKA_YIELD_ANGLE_LIMITS)
 
-    raw_angle = apply_std_steer_angle_limits(shaped_target, apply_angle_last, v_ego_raw, meas_angle, True, lka_limits)
-    self.rate_ramp = min(1.0, self.rate_ramp + (0.08 if bsd else 0.05))
-    return apply_angle_last + self.rate_ramp * (raw_angle - apply_angle_last)
+    if bsd:
+      raw_angle = apply_std_steer_angle_limits(shaped_target, apply_angle_last, v_ego_raw, meas_angle, True, lka_limits)
+      self.rate_ramp = min(1.0, self.rate_ramp + 0.08)
+      return apply_angle_last + self.rate_ramp * (raw_angle - apply_angle_last)
+
+    ho_trq_blend = float(np.clip(
+      (abs(float(driver_torque)) - LKA_HANDS_OFF_TORQUE_BP[0]) /
+      (LKA_HANDS_OFF_TORQUE_BP[1] - LKA_HANDS_OFF_TORQUE_BP[0]),
+      0.0, 1.0,
+    ))
+    ho_dem_blend = float(np.clip(
+      (demand_deg - LKA_HANDS_OFF_DEMAND_BP[0]) /
+      (LKA_HANDS_OFF_DEMAND_BP[1] - LKA_HANDS_OFF_DEMAND_BP[0]),
+      0.0, 1.0,
+    ))
+    full_rate_blend = max(ho_trq_blend, ho_dem_blend)
+    raw_full = apply_std_steer_angle_limits(shaped_target, apply_angle_last, v_ego_raw, meas_angle, True, lka_limits)
+    raw_soft = apply_std_steer_angle_limits(shaped_target, apply_angle_last, v_ego_raw, meas_angle, True, LKA_HANDS_OFF_ANGLE_LIMITS)
+    raw_angle = raw_soft + full_rate_blend * (raw_full - raw_soft)
+    self.rate_ramp = min(1.0, self.rate_ramp + LKA_ONSET_RAMP_STEP)
+    ramp_eff = self.rate_ramp * self.rate_ramp
+    return apply_angle_last + ramp_eff * (raw_angle - apply_angle_last)

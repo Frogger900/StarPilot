@@ -119,8 +119,11 @@ class TestSubaruLka(unittest.TestCase):
     _, decoded = step(controller, command, state)
     self.assertEqual(decoded['LKAS_Request'], 1)
     self.assertEqual(decoded['SET_3'], 2)
+    self.assertGreater(decoded['LKAS_Output'], -0.05)  # quadratic onset ramp avoids sudden first-step jerk
+    self.assertLessEqual(decoded['LKAS_Output'], 0.0)
+    for _ in range(8):
+      _, decoded = step(controller, command, state)
     self.assertLess(decoded['LKAS_Output'], 0.0)
-    self.assertGreater(decoded['LKAS_Output'], -0.05)  # 0.05 ramp on first step avoids sudden onset jerk
     for _ in range(25):
       _, decoded = step(controller, command, state)
     hud = _step_to_hud(controller, command, state)
@@ -548,6 +551,9 @@ class TestSubaruLka(unittest.TestCase):
     command.actuators.steeringAngleDeg = -8.0
     _, decoded = step(controller, command, state)
     self.assertEqual(decoded['LKAS_Request'], 1)
+    self.assertLessEqual(decoded['LKAS_Output'], 0.0)
+    for _ in range(8):
+      _, decoded = step(controller, command, state)
     self.assertLess(decoded['LKAS_Output'], 0.0)
     hud = _step_to_hud(controller, command, state)
     self.assertEqual(hud['LKAS_Dash_State'], 1)
@@ -1170,6 +1176,116 @@ class TestSubaruLka(unittest.TestCase):
     self.assertFalse(out_main_off.cruiseState.available)
     self.assertTrue(out_main_off.carFaultedNonCritical)
     self.assertFalse(out_main_off.accFaulted)
+
+  def test_hands_off_gentle_onset_is_smooth_while_hands_on_and_steep_keep_full_rate(self):
+    # 1. Gentle hands-off onset at 50 mph (~22.35 m/s) stays <= ~3.3 deg/s with quadratic ramp over first 0.40 s.
+    _, c_ho, cmd_ho, st_ho = setup_controller(CAR.SUBARU_LEGACY_2025)
+    st_ho.lka_armed = True
+    st_ho.out.cruiseState.available = True
+    st_ho.out.gearShifter = structs.CarState.GearShifter.drive
+    st_ho.out.standstill = False
+    st_ho.out.vEgo = 22.35
+    st_ho.out.vEgoRaw = 22.35
+    st_ho.out.steeringAngleDeg = 0.0
+    st_ho.out.steeringRateDeg = 0.0
+    st_ho.out.steeringTorque = 0.0
+    cmd_ho.enabled = False
+    cmd_ho.latActive = True
+    cmd_ho.hudControl.rightLaneDepart = True
+    cmd_ho.actuators.steeringAngleDeg = 1.0
+
+    prev_out = 0.0
+    rates_first_400ms = []
+    for _ in range(20):
+      _, decoded = step(c_ho, cmd_ho, st_ho)
+      out = decoded['LKAS_Output']
+      rates_first_400ms.append(abs(out - prev_out) / 0.02)
+      prev_out = out
+      st_ho.out.steeringAngleDeg = out
+    self.assertLessEqual(max(rates_first_400ms), 3.3, f"Hands-off onset too abrupt: {rates_first_400ms}")
+    self.assertLess(rates_first_400ms[0], rates_first_400ms[-1])
+    self.assertLess(rates_first_400ms[4], 0.5)  # quadratic start keeps first ~0.10 s feather-soft
+
+    # 2. Hands-on (|trq| = 70) and steep demand (4.0 deg) keep full LKA_ANGLE_LIMITS rate (above hands-off soft cap).
+    def run_rate(torque: float, target_deg: float):
+      _, ctrl, cmd, st = setup_controller(CAR.SUBARU_LEGACY_2025)
+      st.lka_armed = True
+      st.out.cruiseState.available = True
+      st.out.gearShifter = structs.CarState.GearShifter.drive
+      st.out.standstill = False
+      st.out.vEgo = 22.35
+      st.out.vEgoRaw = 22.35
+      st.out.steeringAngleDeg = 0.0
+      st.out.steeringRateDeg = 0.0
+      st.out.steeringTorque = torque
+      cmd.enabled = False
+      cmd.latActive = True
+      cmd.hudControl.rightLaneDepart = True
+      cmd.actuators.steeringAngleDeg = target_deg
+      prev = 0.0
+      peak = 0.0
+      for _ in range(35):
+        _, decoded = step(ctrl, cmd, st)
+        out = decoded['LKAS_Output']
+        peak = max(peak, abs(out - prev) / 0.02)
+        prev = out
+        st.out.steeringAngleDeg = out
+      return peak
+
+    peak_ho = run_rate(0.0, 1.0)
+    peak_hands_on = run_rate(70.0, 1.0)
+    peak_steep = run_rate(0.0, 4.0)
+    self.assertGreater(peak_hands_on, peak_ho + 0.5)
+    self.assertGreater(peak_steep, peak_ho + 0.5)
+
+    # 3. Panda libsafety accepts gentle hands-off LKA across 5..35 m/s.
+    cp, _, _, _ = setup_controller(CAR.SUBARU_LEGACY_2025)
+    packer, frames = pair.TestSubaruGen2AnglePair.sources(CAR.SUBARU_LEGACY_2025, cruise=True, speed=72.0)
+    safety = libsafety_py.libsafety
+    try:
+      required = {0x40, 0x119, 0x11A, 0x13A, 0x13C, 0x222, 0x321}
+      for v_mps in (5.0, 15.0, 25.0, 35.0):
+        safety.set_alternative_experience(0)
+        safety.set_safety_hooks(cp.safetyConfigs[0].safetyModel.raw, cp.safetyConfigs[0].safetyParam)
+        safety.init_tests()
+        safety.set_timer(1_000_000)
+        for f in frames:
+          if f[0] in required:
+            self.assertTrue(safety.safety_rx_hook(pair.TestSubaruGen2AnglePair.packet(f)))
+        safety.safety_tick()
+        self.assertTrue(safety.get_controls_allowed())
+        _, c_p, cmd_p, st_p = setup_controller(CAR.SUBARU_LEGACY_2025)
+        c_p.apply_angle_last = 0.0
+        st_p.lka_armed = True
+        st_p.out.cruiseState.available = True
+        st_p.out.gearShifter = structs.CarState.GearShifter.drive
+        st_p.out.standstill = False
+        st_p.out.vEgo = v_mps
+        st_p.out.vEgoRaw = v_mps
+        st_p.out.steeringRateDeg = 0.0
+        st_p.out.steeringTorque = 0.0
+        cmd_p.enabled = False
+        cmd_p.latActive = True
+        cmd_p.hudControl.rightLaneDepart = True
+        meas = 0.0
+        wheel_spd_kph = v_mps * 3.6
+        for step_i in range(40):
+          safety.set_timer(1_000_000 + (step_i + 1) * 20_000)
+          spd_msg = packer.make_can_msg('Wheel_Speeds', 1, {'FL': wheel_spd_kph, 'FR': wheel_spd_kph,
+                                                            'RL': wheel_spd_kph, 'RR': wheel_spd_kph})
+          meas_msg = packer.make_can_msg('Steering_2', 0, {'Steering_Angle': meas})
+          self.assertTrue(safety.safety_rx_hook(pair.TestSubaruGen2AnglePair.packet(spd_msg)))
+          self.assertTrue(safety.safety_rx_hook(pair.TestSubaruGen2AnglePair.packet(meas_msg)))
+          st_p.out.steeringAngleDeg = meas
+          cmd_p.actuators.steeringAngleDeg = meas + 1.0
+          steer, decoded = step(c_p, cmd_p, st_p)
+          self.assertTrue(safety.safety_tx_hook(pair.TestSubaruGen2AnglePair.packet(steer)),
+                          f"Panda rejected gentle hands-off frame at v={v_mps} step={step_i} out={decoded['LKAS_Output']}")
+          meas = decoded['LKAS_Output']
+    finally:
+      safety.set_alternative_experience(0)
+      safety.set_safety_hooks(structs.CarParams.SafetyModel.noOutput, 0)
+      safety.init_tests()
 
 
 if __name__ == '__main__':
