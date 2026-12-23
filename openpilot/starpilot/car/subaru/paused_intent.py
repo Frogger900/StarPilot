@@ -124,19 +124,26 @@ def retain_stopped_source_feedback(feedback, sm, cp, state, axis, stamp, now_ns,
       now_ns - previous[8] > SAFETY_MAX_AGE_NS or
       not sm.seen['aolAxisState'] or not sm.valid['aolAxisState'] or not sm.alive['aolAxisState'] or
       not axis.qualified or str(axis.mode) != 'off' or str(axis.faultReason) != 'availabilityPause' or
-      axis.sourceCarStateMonoTime != 0 or any((axis.desiredLateral, axis.desiredLongitudinal,
+      (axis.sourceCarStateMonoTime != 0 and not (0 < axis.sourceCarStateMonoTime <= stamp and stamp - axis.sourceCarStateMonoTime <= AXIS_MAX_AGE_NS)) or
+      any((axis.desiredLateral, axis.desiredLongitudinal,
         axis.lateralActive, axis.longitudinalActive, axis.nativeAcknowledged)) or
       str(axis.sessionId) != feedback.session or str(axis.faultSessionId) != feedback.session or
       axis.intentProducerSessionId != producer or axis.intentIntegrityEpoch != previous[15] or
       axis.sequence <= feedback.sequence or not previous[2] < stamp == axis.observedMonoTime <= now_ns <= axis.validUntilMonoTime or
-      axis.validUntilMonoTime - stamp != AXIS_MAX_AGE_NS):
+      axis.validUntilMonoTime - stamp != AXIS_MAX_AGE_NS or not 0 < axis.faultEventMonoTime <= stamp):
     return False
   event_ns = int(sm.logMonoTime['onroadEvents'])
-  events = [e for e in sm['onroadEvents'] if not (e.name == log.OnroadEvent.EventName.pcmDisable and
-    e.userDisable and not e.softDisable and not e.immediateDisable)]
+  matched = event_ns == axis.faultEventMonoTime
+  events = [e for e in sm['onroadEvents'] if not (
+    e.userDisable and not e.softDisable and not e.immediateDisable and (
+      e.name == log.OnroadEvent.EventName.pcmDisable or
+      (state.brakePressed and e.name == log.OnroadEvent.EventName.pedalPressed)
+    )
+  )]
   if (not sm.seen['onroadEvents'] or not sm.valid['onroadEvents'] or not sm.alive['onroadEvents'] or
-      not 0 < event_ns == axis.faultEventMonoTime <= stamp or now_ns - event_ns > 1_500_000_000 or
-      not host_source_availability_only(events)):
+      not 0 < event_ns <= now_ns or now_ns - event_ns > 1_500_000_000 or
+      (not host_source_availability_only(events) if matched else
+       any(e.immediateDisable or e.softDisable or e.userDisable for e in events))):
     return False
   native = _healthy_transport_native(sm, cp, state, feedback.session, now_ns)
   return bool(native_off(native) and native.observedMonoTime >= feedback.healthy_native_ns and

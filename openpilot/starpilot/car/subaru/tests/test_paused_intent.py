@@ -763,3 +763,66 @@ def test_legacy_2025_selfdrived_expire_axis_source_cold_standstill(gear):
   assert ET.IMMEDIATE_DISABLE not in sd.state_machine.current_alert_types
   assert not sd.aol_authority_lost
   assert sd.aol_axis_decision == AxisDecision()
+
+
+def test_legacy_2025_stopped_source_feedback_handles_pending_and_cleared_event_race():
+  from opendbc.car.subaru.values import CAR
+
+  # 1. Pending race: aolAxisState (availabilityPause) arrives before onroadEvents, which still shows clean pcmDisable+pedalPressed.
+  sd, state, intent, stamp, feedback, _ = source_case(
+    candidate=CAR.SUBARU_LEGACY_2025, ever_active=False, gear='drive', brake=True)
+  before = leases(feedback), feedback.signature, feedback.sequence
+  now = stamp + 35_000_000
+  sm_pending, _ = sample(sd.CP, now, now, 2, active=False, requested=False, allowed=False, event_stamp=stamp)
+  change(sm_pending, 'aolAxisState', lambda a: (setattr(a, 'sourceCarStateMonoTime', 0),
+    setattr(a, 'nativeAcknowledged', False), setattr(a, 'faultReason', 'availabilityPause'),
+    setattr(a, 'faultEventMonoTime', now), setattr(a, 'intentIntegrityEpoch', 0)))
+  ev = sm_pending.messages['onroadEvents'].as_builder()
+  ev.onroadEvents = [{'name': 'pcmDisable', 'userDisable': True}, {'name': 'pedalPressed', 'userDisable': True}]
+  sm_pending.messages['onroadEvents'] = ev.as_reader()
+  assert retain_stopped_source_feedback(feedback, sm_pending, sd.CP, state, sm_pending['aolAxisState'], now, now,
+    latched=True, producer=PRODUCER)
+  assert not feedback.observe(sm_pending, sd.CP, state, now, latched=True, intent_producer_session=PRODUCER)
+  assert feedback.retention_pending
+  assert (leases(feedback), feedback.signature, feedback.sequence) == before
+
+  # 2. Cleared 5 ms commIssue race: onroadEvents moved ahead to clean pcmDisable while axis.faultEventMonoTime == now.
+  sm_cleared, _ = sample(sd.CP, now, now, 2, active=False, requested=False, allowed=False, event_stamp=now + 5_000_000)
+  change(sm_cleared, 'aolAxisState', lambda a: (setattr(a, 'sourceCarStateMonoTime', 0),
+    setattr(a, 'nativeAcknowledged', False), setattr(a, 'faultReason', 'availabilityPause'),
+    setattr(a, 'faultEventMonoTime', now), setattr(a, 'intentIntegrityEpoch', 0)))
+  assert retain_stopped_source_feedback(feedback, sm_cleared, sd.CP, state, sm_cleared['aolAxisState'], now, now + 5_000_000,
+    latched=True, producer=PRODUCER)
+
+  # 3. Fresh sourceCarStateMonoTime == now with faultReason='availabilityPause' and matched commIssue.
+  sm_fresh, _ = sample(sd.CP, now, now, 2, active=False, requested=False, allowed=False, event_stamp=now)
+  change(sm_fresh, 'aolAxisState', lambda a: (setattr(a, 'sourceCarStateMonoTime', now),
+    setattr(a, 'nativeAcknowledged', False), setattr(a, 'faultReason', 'availabilityPause'),
+    setattr(a, 'faultEventMonoTime', now), setattr(a, 'intentIntegrityEpoch', 0)))
+  change(sm_fresh, 'onroadEvents', lambda e: (setattr(e[0], 'name', 'commIssue'), setattr(e[0], 'userDisable', False), setattr(e[0], 'softDisable', True)))
+  assert retain_stopped_source_feedback(feedback, sm_fresh, sd.CP, state, sm_fresh['aolAxisState'], now, now,
+    latched=True, producer=PRODUCER)
+
+  # 4. Unmatched veto events (buttonCancel, controlsMismatch), unbraked pedalPressed, or expired 200ms bound must reject.
+  sm_cancel, _ = sample(sd.CP, now, now, 2, active=False, requested=False, allowed=False, event_stamp=stamp)
+  change(sm_cancel, 'aolAxisState', lambda a: (setattr(a, 'sourceCarStateMonoTime', 0),
+    setattr(a, 'nativeAcknowledged', False), setattr(a, 'faultReason', 'availabilityPause'),
+    setattr(a, 'faultEventMonoTime', now), setattr(a, 'intentIntegrityEpoch', 0)))
+  change(sm_cancel, 'onroadEvents', lambda e: (setattr(e[0], 'name', 'buttonCancel'), setattr(e[0], 'userDisable', True)))
+  assert not retain_stopped_source_feedback(feedback, sm_cancel, sd.CP, state, sm_cancel['aolAxisState'], now, now,
+    latched=True, producer=PRODUCER)
+
+  sm_hard, _ = sample(sd.CP, now, now, 2, active=False, requested=False, allowed=False, event_stamp=stamp)
+  change(sm_hard, 'aolAxisState', lambda a: (setattr(a, 'sourceCarStateMonoTime', 0),
+    setattr(a, 'nativeAcknowledged', False), setattr(a, 'faultReason', 'availabilityPause'),
+    setattr(a, 'faultEventMonoTime', now), setattr(a, 'intentIntegrityEpoch', 0)))
+  change(sm_hard, 'onroadEvents', lambda e: (setattr(e[0], 'name', 'controlsMismatch'), setattr(e[0], 'userDisable', False), setattr(e[0], 'immediateDisable', True)))
+  assert not retain_stopped_source_feedback(feedback, sm_hard, sd.CP, state, sm_hard['aolAxisState'], now, now,
+    latched=True, producer=PRODUCER)
+
+  state.brakePressed = False
+  assert not retain_stopped_source_feedback(feedback, sm_pending, sd.CP, state, sm_pending['aolAxisState'], now, now,
+    latched=True, producer=PRODUCER)
+  state.brakePressed = True
+  assert not retain_stopped_source_feedback(feedback, sm_pending, sd.CP, state, sm_pending['aolAxisState'], now, stamp + 200_000_001,
+    latched=True, producer=PRODUCER)
