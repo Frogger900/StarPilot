@@ -123,7 +123,7 @@ const controlIcon = (page, fallback) => ({ aol: "bi-car-front", lane_change: "bi
 
 // Names for the pages the device lists itself, so shortcuts can offer them before it answers.
 export const DEVICE_PAGES = Object.freeze({
-  aol: "Always On Lateral", lane_change: "Lane Changes", lane: "Lane Centering", torque: "Steering & Torque",
+  aol: "Always On Lateral", lane_change: "Lane Changes", lane: "Lane Centering", lka: "Lane Keep Assist", torque: "Steering & Torque",
   profiles: "Long Planner", curve: "Curve Speed Controller", slc: "Speed Limit Controller", wheel: "Wheel Controls",
 })
 // Everything a category page lists, as shortcut destinations.
