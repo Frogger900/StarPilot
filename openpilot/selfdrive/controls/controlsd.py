@@ -798,81 +798,9 @@ class Controls:
     previous_curvature = self.desired_curvature
     model_action = model_v2.action
     model_checks_ok = self.sm.all_checks(['modelV2'])
-    # Reset desired curvature to current to avoid violating the limits on engage
-    if self.sm.valid['lateralManeuverPlan']:
-      new_desired_curvature = self.sm['lateralManeuverPlan'].desiredCurvature if CC.latActive else self.curvature
-    else:
-      new_desired_curvature = model_action.desiredCurvature if CC.latActive else self.curvature
-      if (CC.latActive and self.CP.carFingerprint == TOYOTA_CAR.TOYOTA_PRIUS_TSS2 and
-          self.lateral_controller_selection.mode == ControllerMode.STARPILOT and model_checks_ok and
-          CS.canValid and not (CS.canTimeout or CS.steeringPressed or CS.steeringDisengage or CS.steerFaultTemporary or
-                               CS.steerFaultPermanent or CS.leftBlinker or CS.rightBlinker or CS.brakePressed)):
-        new_desired_curvature = reconcile_prius_path(model_v2, new_desired_curvature, v_ego)
-    assist = self.turn_assist_enabled()
-    lane_policy_now_ns = int(self.sm.logMonoTime['carState']) if replay else time.monotonic_ns()
-    self.refresh_lane_change_policy(CS, model_v2, lane_policy_now_ns)
-    direction = int(CS.rightBlinker) - int(CS.leftBlinker)
-    turn_valid = bool(CS.canValid and not CS.canTimeout and self.sm.all_checks(['carState']) and
-                      not CS.steerFaultTemporary and not CS.steerFaultPermanent and
-                      CS.gearShifter in (car.CarState.GearShifter.drive, car.CarState.GearShifter.low))
-    if not turn_valid:
-      self.turn_unlock.reset()
-    if direction != self.turn_unlock.direction:
-      self.model_turn_assist.reset_turn()
-    unlocked = self.turn_unlock.sample(CS, valid=turn_valid,
-      driver_confirmed=bool(direction and not CS.standstill and CS.steeringPressed and
-                            CS.steeringTorque * direction < 0 and self.curvature * direction > CURVATURE_HOLD_CONFIRM_MIN),
-      lateral_active=CC.latActive, curvature=self.curvature)
-    automatic_turn = self.turn_initiation_preferences.sample(lane_policy_now_ns,
-      signaling=bool(CS.leftBlinker or CS.rightBlinker), maneuver_active=lane_change_active)
-    resume_turn = self.turn_unlock.slow_turn or self.turn_unlock.measured_turn
-    turn_ready = self.turn_unlock.permits(unlocked=unlocked or resume_turn, automatic=automatic_turn,
-      lateral_ready=CC.latActive and not CS.steeringPressed and self.sm.all_checks(['modelV2', 'longitudinalPlan']),
-      stopping=model_action.shouldStop or long_plan.shouldStop, driver_braking=CS.brakePressed,
-      blindspot=CS.leftBlindspot if direction < 0 else CS.rightBlindspot)
-    rolling = math.isfinite(v_ego) and v_ego > max(0.1 * CV.MPH_TO_MS, self.CP.minSteerSpeed)
-    assist_ready = (
-      assist
-      and model_checks_ok
-      and CC.latActive
-      and not CS.steerFaultTemporary
-      and not CS.steerFaultPermanent
-      and CS.gearShifter in (car.CarState.GearShifter.drive, car.CarState.GearShifter.low)
-    )
-    turn_admitted = turn_ready and unlocked
-    if self.turn_unlock.departure and (not assist or self.turn_unlock.rolling_turn):
-      new_desired_curvature = self.turn_unlock.departure_curvature(
-        CS, model_v2, new_desired_curvature,
-        admitted=bool(turn_admitted and automatic_turn and self.vehicle_startup_preferences.turn_assist and
-                      rolling and not self.sm.valid['lateralManeuverPlan']))
-    # Keep the dedicated crawl hold separate from the shared rolling ramp.
-    turn_admitted = turn_admitted and not self.turn_unlock.rolling_turn
-    if resume_turn or self.turn_unlock.resume_count:
-      new_desired_curvature = self.turn_unlock.resume_curvature(
-        CS, model_v2, new_desired_curvature,
-        admitted=bool(turn_ready and automatic_turn and self.vehicle_startup_preferences.turn_assist and
-                      rolling and not self.sm.valid['lateralManeuverPlan'] and not (assist and turn_admitted) and
-                      new_desired_curvature == model_action.desiredCurvature))
-    if assist_ready and rolling and not CS.standstill:
-      self.model_turn_assist.curvature = self.curvature
-      self.model_turn_assist.twitch_guard_armed = update_twitch_guard(self.model_turn_assist.twitch_guard_armed, v_ego, CS.standstill)
-      new_desired_curvature = self.model_turn_assist.update(CS, model_v2, CC, new_desired_curvature,
-                                                           turn_admitted=turn_admitted, anticipate=automatic_turn)
-    elif assist_ready:
-      self.model_turn_assist.curvature = self.curvature
-      new_desired_curvature = self.model_turn_assist.update_stopped(CS, new_desired_curvature)
-      self.model_turn_assist.twitch_guard_armed = update_twitch_guard(self.model_turn_assist.twitch_guard_armed, v_ego, CS.standstill)
-    elif getattr(self, 'model_turn_assist', None) is not None:
-      self.model_turn_assist.reset()
-      self.model_turn_assist.twitch_guard_armed = update_twitch_guard(False, v_ego, CS.standstill)
-    if not assist_ready and legacy_2025:
-      subaru_gear_ok = CS.gearShifter in (car.CarState.GearShifter.drive, car.CarState.GearShifter.low, car.CarState.GearShifter.manumatic)
-      if model_checks_ok and not CS.steerFaultTemporary and not CS.steerFaultPermanent and subaru_gear_ok:
-        self.subaru_twitch_guard_armed = update_twitch_guard(self.subaru_twitch_guard_armed, v_ego, CS.standstill)
-        if CC.latActive and not CS.leftBlinker and not CS.rightBlinker and self.subaru_twitch_guard_armed:
-          new_desired_curvature = limit_curvature_to_plan(model_v2, new_desired_curvature, v_ego, min_reach=4.0)
-      else:
-        self.subaru_twitch_guard_armed = update_twitch_guard(False, v_ego, CS.standstill)
+    self.lane_centering_applied = 0.0
+    self.lane_centering_inactive_reason = 'inactive'
+    self.last_lane_centering_result = None
     kona_tau = getattr(self, "kona_smoothing", 0.)
     from openpilot.starpilot.car.subaru.smoothing import seconds as subaru_smooth_seconds, control_maximum
 
@@ -884,37 +812,6 @@ class Controls:
         valid_small = not model_v2.big and model_checks_ok
         self.LaC.chronos_active = self.volkswagen_smoothing.chronos_active and valid_small
         self.LaC.ch3_active = self.volkswagen_smoothing.ch3_active and valid_small
-
-    if self.highway_smoothing_supported:
-      preferences = getattr(self, "live_steering_preferences", None)
-      if preferences is not None:
-        self.highway_gain = preferences.current.highway_gain
-      elif self.sm.frame % 100 == 0:
-        self.highway_gain = read_gain(self.params, self.CP)
-      predicted = None
-      if model_checks_ok:
-        predicted = self.highway_correction_gain.predict(model_v2)
-      # before lane centering so its guard measures only its own correction against the smoothed base
-      new_desired_curvature = self.highway_correction_gain.update(
-        new_desired_curvature,
-        v_ego,
-        CC.latActive,
-        self.highway_gain,
-        bypass=bool(
-          CS.leftBlinker
-          or CS.rightBlinker
-          or CS.steeringPressed
-          or lane_change_active
-          or self.sm.valid['lateralManeuverPlan']
-        ),
-        predicted=predicted,
-        steering_limited=self.steer_limited_by_safety,
-        actuator_delay_s=lat_delay,
-      )
-    lane_base_curvature = new_desired_curvature
-    self.lane_centering_applied = 0.0
-    self.lane_centering_inactive_reason = 'inactive'
-    self.last_lane_centering_result = None
     lane_delay = None
     assist = self.turn_assist_enabled()
     lane_policy_now_ns = int(self.sm.logMonoTime['carState']) if replay else time.monotonic_ns()
@@ -953,7 +850,8 @@ class Controls:
         lateral_active=CC.latActive, curvature=self.curvature)
       automatic_turn = self.turn_initiation_preferences.sample(lane_policy_now_ns,
         signaling=bool(CS.leftBlinker or CS.rightBlinker), maneuver_active=lane_change_active)
-      turn_ready = self.turn_unlock.permits(unlocked=unlocked or self.turn_unlock.slow_turn, automatic=automatic_turn,
+      resume_turn = self.turn_unlock.slow_turn or self.turn_unlock.measured_turn
+      turn_ready = self.turn_unlock.permits(unlocked=unlocked or resume_turn, automatic=automatic_turn,
         lateral_ready=CC.latActive and not CS.steeringPressed and self.sm.all_checks(['modelV2', 'longitudinalPlan']),
         stopping=model_action.shouldStop or long_plan.shouldStop, driver_braking=CS.brakePressed,
         blindspot=CS.leftBlindspot if direction < 0 else CS.rightBlindspot)
@@ -974,7 +872,7 @@ class Controls:
                         rolling and not self.sm.valid['lateralManeuverPlan']))
       # Keep the dedicated crawl hold separate from the shared rolling ramp.
       turn_admitted = turn_admitted and not self.turn_unlock.rolling_turn
-      if self.turn_unlock.slow_turn or self.turn_unlock.resume_count:
+      if resume_turn or self.turn_unlock.resume_count:
         new_desired_curvature = self.turn_unlock.resume_curvature(
           CS, model_v2, new_desired_curvature,
           admitted=bool(turn_ready and automatic_turn and self.vehicle_startup_preferences.turn_assist and
